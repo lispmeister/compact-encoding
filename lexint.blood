@@ -1,0 +1,104 @@
+namespace compact_encoding
+
+// Upstream v2.19.0 uses the log quotient, including its rounding near powers
+// of two. Taking the exponent field directly gives different wire bytes.
+priv fn lexint_exponent(n: f64) -> f64 {
+    (n.ln() / std.f64.ln(2.0)).floor() - 32.0
+}
+
+priv fn lexint_small_size(n: u64) -> u64 {
+    if n < 251 { return 1 }
+    if n < 256 { return 2 }
+    if n < 0x10000 { return 3 }
+    if n < 0x1000000 { return 4 }
+    5
+}
+
+priv fn lexint_valid(n: f64) -> bool {
+    n.is_finite() && n >= 0.0 && n == n.trunc()
+}
+
+/// Number of bytes for a finite nonnegative integer, or zero for invalid input.
+pub fn lexint_size(value: f64) -> u64 {
+    if !lexint_valid(value) { return 0 }
+    if value < 4294967296.0 { return lexint_small_size(value.to_u64()) }
+    // As in preencode(), the exponent here is computed before subtracting 251.
+    7 + lexint_small_size(lexint_exponent(value).to_u64())
+}
+
+priv fn lexint_write_small(mut out: std.bytes.Bytes, n: u64) {
+    if n < 251 {
+        out.push_byte(n.to_u8())
+        return
+    }
+    let width = lexint_small_size(n) - 1
+    out.push_byte((250 + width).to_u8())
+    let payload = n - 251
+    match width {
+        1 => out.push_byte(payload.to_u8()),
+        2 => out.push_u16_be(payload.to_u16()),
+        3 => out.push_u24_be(payload.to_u32()),
+        _ => out.push_u32_be(payload.to_u32())
+    }
+}
+
+/// Append the JavaScript lexint encoding. Returns false without writing for
+/// invalid input. Large values lose precision. In v2.19.0 the first 251
+/// integers starting at 2^32 produce bytes that fail standalone decoding.
+pub fn lexint_encode(mut out: std.bytes.Bytes, value: f64) -> bool {
+    if !lexint_valid(value) { return false }
+    if value < 4294967296.0 {
+        lexint_write_small(mut out, value.to_u64())
+        return true
+    }
+    let x = value - 251.0
+    let exp = lexint_exponent(x)
+    out.push_byte(0xff)
+    if exp < 0.0 {
+        // JavaScript writes -1 into a Uint8Array, wrapping to 0xff.
+        out.push_byte(0xff)
+    } else {
+        lexint_write_small(mut out, exp.to_u64())
+    }
+    let rem = (x / std.f64.exp2(exp - 11.0)).to_u64()
+    out.push_u24_be((rem >> 24).to_u32())
+    out.push_u24_be((rem & 0xffffff).to_u32())
+    true
+}
+
+priv fn lexint_read_be(mut reader: std.bytes.Reader, width: u64) -> Option<f64> {
+    let .Some(bytes) = reader.take(width) else { return .None }
+    let n: u64 = 0
+    for byte in bytes { n = (n << 8) | byte.to_u64() }
+    .Some(n.to_f64())
+}
+
+/// Read a lexint, returning None on truncation or a nonfinite result.
+/// A failed payload read leaves previously read markers and exponents consumed.
+pub fn lexint_decode(mut reader: std.bytes.Reader) -> Option<f64> {
+    // An exponent is itself a lexint. Count markers and unwind iteratively
+    // to avoid unbounded recursion on untrusted input.
+    let depth: u64 = 0
+    let value: f64 = 0.0
+    loop {
+        let .Some(tag) = reader.u8() else { return .None }
+        if tag < 251 {
+            value = tag.to_f64()
+            break
+        }
+        let width = tag.to_u64() - 250
+        if reader.remaining() < width { return .None }
+        if tag != 0xff {
+            let .Some(n) = lexint_read_be(mut reader, width) else { return .None }
+            value = n + 251.0
+            break
+        }
+        depth += 1
+    }
+    for _ in 0..depth {
+        let .Some(rem) = lexint_read_be(mut reader, 6) else { return .None }
+        value = rem * std.f64.exp2(value - 11.0) + 251.0
+        if !value.is_finite() { return .None }
+    }
+    .Some(value)
+}

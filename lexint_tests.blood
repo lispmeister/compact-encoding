@@ -1,0 +1,166 @@
+namespace compact_encoding
+
+// Upstream v2.19.0 test.js groups 30 and 35 use the same increasing jumps.
+priv fn lexint_next(n: f64) -> f64 {
+    let power = (n.ln() / std.f64.ln(256.0)).ceil()
+    n + (1.0 + std.f64.pow(245.0, power))
+}
+
+test "lexint: big numbers" {
+    let prev = std.bytes.Bytes.with_capacity(10)
+    let cur = std.bytes.Bytes.with_capacity(10)
+    assert lexint_encode(mut prev, 0.0)
+    let n: f64 = 1.0
+    while n < std.f64.MAX {
+        cur.clear()
+        assert lexint_encode(mut cur, n)
+        assert cur.len() == lexint_size(n)
+        assert std.bytes.cmp(cur, prev) == .Greater
+        std.mem.swap(mut prev, mut cur)
+        n = lexint_next(n)
+    }
+    assert n == std.f64.INFINITY
+}
+
+test "lexint: range precision for a close pair" {
+    let low: f64 = 1e55
+    let high: f64 = 1.0000000000001e55
+    assert low != high
+    let a = std.bytes.Bytes.new()
+    let b = std.bytes.Bytes.new()
+    assert lexint_encode(mut a, low)
+    assert lexint_encode(mut b, high)
+    assert std.enc.hex_str(a) == "ff960d0cf4b50cfe"
+    assert std.enc.hex_str(b) == "ff960d0cf4b50cff"
+}
+
+test "lexint: range precision for one thousand ordered values" {
+    let prev = std.bytes.Bytes.with_capacity(8)
+    let cur = std.bytes.Bytes.with_capacity(8)
+    assert lexint_encode(mut prev, 0.0)
+    for i in 0..1000 {
+        cur.clear()
+        assert lexint_encode(mut cur, 1e55 + 1e46 * i.to_f64())
+        assert std.bytes.cmp(cur, prev) == .Greater
+        std.mem.swap(mut prev, mut cur)
+    }
+}
+
+// Split the million-value sweep across the eight default seeds to fit the VM
+// memory budget. Include the transition from the preceding segment each time.
+test "lexint: small numbers" (seed: u64) {
+    let start = (seed % 8) * 131072
+    let prev = std.bytes.Bytes.with_capacity(4)
+    let cur = std.bytes.Bytes.with_capacity(4)
+    assert lexint_encode(mut prev, start.to_f64())
+    for n in (start + 1)..(start + 131073) {
+        cur.clear()
+        assert lexint_encode(mut cur, n.to_f64())
+        assert std.bytes.cmp(cur, prev) == .Greater
+        std.mem.swap(mut prev, mut cur)
+    }
+}
+
+test "lexint: throws on short reads across all widths" {
+    let values: [f64; 8] = [
+        1.0, 252.0, 64512.0, 16515072.0, 4227858432.0, 277076930199552.0,
+        std.f64.exp2(283.0), std.f64.MAX
+    ]
+    for n in values {
+        let bytes = std.bytes.Bytes.new()
+        assert lexint_encode(mut bytes, n)
+        for end in 0..bytes.len() {
+            let reader = std.bytes.Reader.new(bytes.view_range(0, end))
+            assert lexint_decode(mut reader).is_none()
+            // An ff tag first checks that at least five bytes remain.
+            let expected: u64 = if end == 0 { 0 } else if end <= 5 { 1 } else { bytes.len() - 6 }
+            assert reader.pos() == expected
+        }
+    }
+}
+
+test "lexint: unpack across the full range" {
+    let bytes = std.bytes.Bytes.with_capacity(10)
+    let n: f64 = 1.0
+    while n < std.f64.MAX {
+        bytes.clear()
+        assert lexint_encode(mut bytes, n)
+        let reader = std.bytes.Reader.new(bytes)
+        let decoded = lexint_decode(mut reader).get()?
+        // The large-value payload retains at least 43 significant bits.
+        assert (decoded - n).abs() <= n * 2e-13
+        assert reader.is_empty()
+        n = lexint_next(n)
+    }
+    assert n == std.f64.INFINITY
+}
+
+test "lexint: size, bytes and exact decoded binary64 bits" {
+    let values: [f64; 12] = [
+        250.0, 251.0, 255.0, 256.0, 65536.0, 16777216.0, 4294967295.0,
+        4294967547.0, 9007199254740991.0, std.f64.exp2(283.0), std.f64.exp2(288.0), std.f64.MAX
+    ]
+    let expected: [str; 12] = [
+        "fa", "fb00", "fb04", "fc0005", "fd00ff05", "fe00ffff05", "feffffff04",
+        "ff00080000000000", "ff140fffffffffff", "fffb00080000000000",
+        "fffc0005080000000000", "fffc02e507ffffffffff"
+    ]
+    let bytes = std.bytes.Bytes.new()
+    for i in 0..values.len() {
+        let start = bytes.len()
+        assert lexint_encode(mut bytes, values[i])
+        assert bytes.len() == start + lexint_size(values[i])
+        assert std.enc.hex_str(bytes.view_range(start, bytes.len())) == expected[i]
+    }
+    let reader = std.bytes.Reader.new(bytes)
+    let end: u64 = 0
+    for i in 0..values.len() {
+        end += lexint_size(values[i])
+        let decoded = lexint_decode(mut reader).get()?
+        let bits: u64 = match i {
+            8 => 0x433ffffffffffefb,
+            11 => 0x7feffffffffffc00,
+            _ => values[i].to_bits()
+        }
+        assert decoded.to_bits() == bits
+        assert reader.pos() == end
+    }
+    assert lexint_decode(mut reader).is_none()
+    assert reader.pos() == end
+}
+
+test "lexint: JS exponent underflow produces undecodable standalone values" {
+    for i in 0..251 {
+        let bytes = std.bytes.Bytes.new()
+        let n = 4294967296.0 + i.to_f64()
+        assert lexint_size(n) == 8
+        assert lexint_encode(mut bytes, n)
+        assert bytes.byte(0) == 0xff && bytes.byte(1) == 0xff
+        let reader = std.bytes.Reader.new(bytes)
+        assert lexint_decode(mut reader).is_none()
+        assert reader.pos() == 3
+    }
+}
+
+test "lexint: invalid numeric inputs leave output alone" {
+    let invalid: [f64; 4] = [-1.0, 1.5, std.f64.NAN, std.f64.INFINITY]
+    let out = std.bytes.Bytes.new()
+    for n in invalid {
+        assert lexint_size(n) == 0
+        assert !lexint_encode(mut out, n)
+    }
+    assert out.is_empty()
+}
+
+test "lexint: malformed exponents" {
+    let overflow: [u8; 10] = [0xff, 0xfc, 0xff, 0xff, 1, 0, 0, 0, 0, 0]
+    let reader = std.bytes.Reader.new(overflow)
+    assert lexint_decode(mut reader).is_none()
+    assert reader.is_empty()
+
+    let nested = std.bytes.Bytes.new()
+    nested.resize(16384, 0xff)
+    let markers = std.bytes.Reader.new(nested)
+    assert lexint_decode(mut markers).is_none()
+    assert markers.remaining() == 4
+}
