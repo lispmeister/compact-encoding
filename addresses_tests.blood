@@ -1,0 +1,124 @@
+namespace compact_encoding
+
+test "port: upstream little endian and partial read" {
+    let wire: [u8; 2] = [0x34, 0x12]
+    let out = std.bytes.Bytes.new()
+    port_encode(mut out, 0x1234)
+    assert port_size() == 2
+    assert out.view_of() == wire[..]
+    let r = std.bytes.Reader.new(wire)
+    assert port_decode(mut r) == .Some(0x1234)
+    assert r.pos() == 2
+    let short = std.bytes.Reader.new(wire[..1])
+    assert port_decode(mut short).is_none()
+    assert short.pos() == 0
+}
+
+test "ipv4: upstream dotted quad" {
+    let wire: [u8; 4] = [1, 2, 3, 4]
+    let out = std.bytes.Bytes.new()
+    assert ipv4_encode(mut out, "1.2.3.4")
+    assert out.len() == ipv4_size()
+    assert out.view_of() == wire[..]
+    let r = std.bytes.Reader.new(wire)
+    assert ipv4_decode(mut r) == .Some("1.2.3.4")
+    assert r.pos() == 4
+    assert ipv4_decode(mut r).is_none()
+}
+
+test "ipv4 + port: no family tag" {
+    let wire: [u8; 6] = [1, 2, 3, 4, 0xd2, 4]
+    let out = std.bytes.Bytes.new()
+    assert ipv4_address_encode(mut out, "1.2.3.4", 1234)
+    assert out.len() == ipv4_address_size()
+    assert out.view_of() == wire[..]
+    let r = std.bytes.Reader.new(wire)
+    let addr = ipv4_address_decode(mut r).get()?
+    assert addr.family == 4 && addr.host == "1.2.3.4" && addr.port == 1234
+    assert r.pos() == 6
+}
+
+test "ipv6: upstream abbreviated forms and lowercase expanded output" {
+    let hosts: [str; 7] = [
+        "1:2:3:4:5:6:7:8", "1:2::7:8", "::5:6:7:8", "1:2:3:4::", "::", "::abcd", "::ABCD"
+    ]
+    let expanded: [str; 7] = [
+        "1:2:3:4:5:6:7:8", "1:2:0:0:0:0:7:8", "0:0:0:0:5:6:7:8",
+        "1:2:3:4:0:0:0:0", "0:0:0:0:0:0:0:0", "0:0:0:0:0:0:0:abcd", "0:0:0:0:0:0:0:abcd"
+    ]
+    let wires: [str; 7] = [
+        "00010002000300040005000600070008", "00010002000000000000000000070008",
+        "00000000000000000005000600070008", "00010002000300040000000000000000",
+        "00000000000000000000000000000000", "0000000000000000000000000000abcd",
+        "0000000000000000000000000000abcd"
+    ]
+    for i in 0..hosts.len() {
+        let out = std.bytes.Bytes.new()
+        assert ipv6_encode(mut out, hosts[i])
+        assert out.len() == ipv6_size()
+        assert std.enc.hex_str(out) == wires[i]
+        let r = std.bytes.Reader.new(out)
+        assert ipv6_decode(mut r).get()? == expanded[i]
+        assert r.pos() == 16
+        assert ipv6_decode(mut r).is_none()
+    }
+}
+
+test "ipv6 + port: port follows sixteen octets" {
+    let out = std.bytes.Bytes.new()
+    assert ipv6_address_encode(mut out, "1:2:3:4:5:6:7:8", 1234)
+    assert out.len() == ipv6_address_size()
+    assert std.enc.hex_str(out) == "00010002000300040005000600070008d204"
+    let r = std.bytes.Reader.new(out)
+    let addr = ipv6_address_decode(mut r).get()?
+    assert addr.family == 6 && addr.host == "1:2:3:4:5:6:7:8" && addr.port == 1234
+    assert r.pos() == 18
+}
+
+test "dual ip: family tags distinguish consecutive IPv4 and IPv6 values" {
+    let out = std.bytes.Bytes.new()
+    assert ip_encode(mut out, "1.2.3.4")
+    assert out.len() == ip_size("1.2.3.4")
+    assert ip_encode(mut out, "1:2:3:4:5:6:7:8")
+    assert out.len() == 5 + ip_size("1:2:3:4:5:6:7:8")
+    assert std.enc.hex_str(out) == "04010203040600010002000300040005000600070008"
+    let r = std.bytes.Reader.new(out)
+    assert ip_decode(mut r) == .Some("1.2.3.4")
+    assert r.pos() == 5
+    assert ip_decode(mut r) == .Some("1:2:3:4:5:6:7:8")
+    assert r.pos() == 22
+}
+
+test "dual ip + port: upstream endpoints and every truncated prefix" {
+    let hosts: [str; 2] = ["1.2.3.4", "1:2:3:4:5:6:7:8"]
+    let families: [u8; 2] = [4, 6]
+    for i in 0..2 {
+        let out = std.bytes.Bytes.new()
+        assert ip_address_encode(mut out, hosts[i], 1234)
+        assert out.len() == ip_address_size(hosts[i])
+        assert out.byte(0) == families[i]
+        let r = std.bytes.Reader.new(out)
+        let addr = ip_address_decode(mut r).get()?
+        assert addr.family == families[i] && addr.host == hosts[i] && addr.port == 1234
+        assert r.pos() == out.len()
+        for end in 0..out.len() {
+            let short = std.bytes.Reader.new(out.view_range(0, end))
+            assert ip_address_decode(mut short).is_none()
+            assert short.pos() <= end
+        }
+    }
+}
+
+test "addresses: reject invalid literals and unknown family tags" {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(9)
+    assert !ipv4_encode(mut out, "123.4.5")
+    assert !ipv6_encode(mut out, "1::2::3")
+    assert !ipv6_address_encode(mut out, "::ffff:192.0.2.1", 1)
+    assert !ip_address_encode(mut out, "256.0.0.1", 1)
+    assert out.len() == 1
+    out.resize(19, 0)
+    let r = std.bytes.Reader.new(out)
+    assert ip_address_decode(mut r).is_none()
+    assert r.pos() == 1
+}

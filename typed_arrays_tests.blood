@@ -1,0 +1,149 @@
+namespace compact_encoding
+
+test "uint16array: upstream wire bytes and cursor" {
+    let values: [u16; 3] = [1, 2, 3]
+    let out = std.bytes.Bytes.new()
+    uint16array_encode(mut out, values)
+    assert out.len() == uint16array_size(values)
+    assert std.enc.hex_str(out) == "03010002000300"
+    let r = std.bytes.Reader.new(out)
+    let decoded = uint16array_decode(mut r).get()?
+    assert decoded.view_of() == values[..]
+    assert r.pos() == out.len()
+    assert uint16array_decode(mut r).is_none()
+}
+
+test "int16array: upstream wire bytes and cursor" {
+    let values: [i16; 3] = [1, -2, 3]
+    let out = std.bytes.Bytes.new()
+    int16array_encode(mut out, values)
+    assert out.len() == int16array_size(values)
+    assert std.enc.hex_str(out) == "030100feff0300"
+    let r = std.bytes.Reader.new(out)
+    let decoded = int16array_decode(mut r).get()?
+    assert decoded.view_of() == values[..]
+    assert r.pos() == out.len()
+    assert int16array_decode(mut r).is_none()
+}
+
+test "int32array: upstream wire bytes and cursor" {
+    let values: [i32; 3] = [1, -2, 3]
+    let out = std.bytes.Bytes.new()
+    int32array_encode(mut out, values)
+    assert out.len() == int32array_size(values)
+    assert std.enc.hex_str(out) == "0301000000feffffff03000000"
+    let r = std.bytes.Reader.new(out)
+    let decoded = int32array_decode(mut r).get()?
+    assert decoded.view_of() == values[..]
+    assert r.pos() == out.len()
+    assert int32array_decode(mut r).is_none()
+}
+
+test "biguint64array: upstream wire bytes and cursor" {
+    let values: [u64; 3] = [0x01020304, 0x05060708, 0x090a0b0c]
+    let out = std.bytes.Bytes.new()
+    biguint64array_encode(mut out, values)
+    assert out.len() == biguint64array_size(values)
+    assert std.enc.hex_str(out) == "03040302010000000008070605000000000c0b0a0900000000"
+    let r = std.bytes.Reader.new(out)
+    let decoded = biguint64array_decode(mut r).get()?
+    assert decoded.view_of() == values[..]
+    assert r.pos() == out.len()
+    assert biguint64array_decode(mut r).is_none()
+}
+
+test "bigint64array: upstream wire bytes and cursor" {
+    let values: [i64; 3] = [-0x01020304, 0x05060708, -0x090a0b0c]
+    let out = std.bytes.Bytes.new()
+    bigint64array_encode(mut out, values)
+    assert out.len() == bigint64array_size(values)
+    assert std.enc.hex_str(out) == "03fcfcfdfeffffffff0807060500000000f4f4f5f6ffffffff"
+    let r = std.bytes.Reader.new(out)
+    let decoded = bigint64array_decode(mut r).get()?
+    assert decoded.view_of() == values[..]
+    assert r.pos() == out.len()
+    assert bigint64array_decode(mut r).is_none()
+}
+
+test "float32array: upstream wire bytes and cursor" {
+    let values: [f32; 3] = [1.1, -2.2, 3.3]
+    let out = std.bytes.Bytes.new()
+    float32array_encode(mut out, values)
+    assert out.len() == float32array_size(values)
+    assert std.enc.hex_str(out) == "03cdcc8c3fcdcc0cc033335340"
+    let r = std.bytes.Reader.new(out)
+    let decoded = float32array_decode(mut r).get()?
+    assert decoded.view_of() == values[..]
+    assert r.pos() == out.len()
+    assert float32array_decode(mut r).is_none()
+}
+
+test "float64array: upstream wire bytes and cursor" {
+    let values: [f64; 3] = [1.1, -2.2, 3.3]
+    let out = std.bytes.Bytes.new()
+    float64array_encode(mut out, values)
+    assert out.len() == float64array_size(values)
+    assert std.enc.hex_str(out) == "039a9999999999f13f9a999999999901c06666666666660a40"
+    let r = std.bytes.Reader.new(out)
+    let decoded = float64array_decode(mut r).get()?
+    assert decoded.view_of() == values[..]
+    assert r.pos() == out.len()
+    assert float64array_decode(mut r).is_none()
+}
+
+test "uint32array: upstream concatenated arrays" {
+    let a: [u32; 1] = [1]
+    let b: [u32; 2] = [42, 43]
+    let out = std.bytes.Bytes.new()
+    uint32array_encode(mut out, a)
+    assert out.len() == uint32array_size(a)
+    assert out.len() == 5
+    uint32array_encode(mut out, b)
+    assert out.len() == 5 + uint32array_size(b)
+    assert std.enc.hex_str(out) == "0101000000022a0000002b000000"
+    let r = std.bytes.Reader.new(out)
+    let first = uint32array_decode(mut r).get()?
+    assert first.view_of() == a[..]
+    assert r.pos() == 5
+    let second = uint32array_decode(mut r).get()?
+    assert second.view_of() == b[..]
+    assert r.pos() == 14
+    assert uint32array_decode(mut r).is_none()
+}
+
+test "typed arrays: short body and huge count consume only the prefix" {
+    let out = std.bytes.Bytes.new()
+    uint_encode(mut out, std.u64.MAX)
+    out.push_byte(0)
+    let r = std.bytes.Reader.new(out)
+    assert uint16array_decode(mut r).is_none()
+    assert r.pos() == 9
+    assert float64array_decode(mut r).get()?.is_empty()
+    assert r.pos() == 10
+    let bytes: [u8; 9] = [1, 0, 0, 0, 0, 0, 0, 0, 0]
+    for end in 1..9 {
+        let short = std.bytes.Reader.new(bytes[..end])
+        assert bigint64array_decode(mut short).is_none()
+        assert short.pos() == 1
+    }
+}
+
+test "typed arrays: multi-byte count, signed zero, infinity and NaN bits" {
+    let values: [u16; 253] = [65535; 253]
+    let out = std.bytes.Bytes.new()
+    uint16array_encode(mut out, values)
+    assert out.len() == 509
+    assert std.enc.hex_str(out.view_range(0, 3)) == "fdfd00"
+    let r = std.bytes.Reader.new(out)
+    assert uint16array_decode(mut r).get()?.view_of() == values[..]
+    let words: [u32; 3] = [0x80000000, 0x7f800000, 0x7fc0002a]
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_byte(3)
+    for word in words { bytes.push_u32_le(word) }
+    let floats = std.bytes.Reader.new(bytes)
+    let decoded = float32array_decode(mut floats).get()?
+    for i in 0..3 { assert decoded[i].to_bits() == words[i] }
+    let copy = std.bytes.Bytes.new()
+    float32array_encode(mut copy, decoded)
+    assert copy.view_of() == bytes.view_of()
+}

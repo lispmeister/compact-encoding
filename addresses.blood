@@ -1,0 +1,127 @@
+namespace compact_encoding
+
+pub struct Address {
+    pub family: u8
+    pub host: str
+    pub port: u16
+}
+
+/// Compact Encoding stores ports little-endian, even after network-order IP octets.
+pub fn port_size() -> u64 { 2 }
+
+pub fn port_encode(mut out: std.bytes.Bytes, port: u16) {
+    out.push_u16_le(port)
+}
+
+pub fn port_decode(mut reader: std.bytes.Reader) -> Option<u16> {
+    reader.u16_le()
+}
+
+// Validate before emitting the optional family tag. The upstream IPv6 parser
+// accepts only hexadecimal hextets, so disallow dotted IPv4 suffixes here.
+priv fn write_host(mut out: std.bytes.Bytes, host: str, family: u8, tagged: bool) -> bool {
+    if family == 4 {
+        let .Ok(ip) = try std.sys.Ipv4Addr.parse(host) else { return false }
+        if tagged { out.push_byte(4) }
+        out.push_bytes(ip.octets())
+    } else {
+        if host.contains(".") { return false }
+        let .Ok(ip) = try std.sys.Ipv6Addr.parse(host) else { return false }
+        if tagged { out.push_byte(6) }
+        out.push_bytes(ip.octets())
+    }
+    true
+}
+
+pub fn ipv4_size() -> u64 { 4 }
+
+pub fn ipv4_encode(mut out: std.bytes.Bytes, host: str) -> bool {
+    write_host(mut out, host, 4, false)
+}
+
+pub fn ipv4_decode(mut reader: std.bytes.Reader) -> Option<str> {
+    let .Some(b) = reader.take(4) else { return .None }
+    .Some(std.sys.format_ipv4([b[0], b[1], b[2], b[3]]))
+}
+
+pub fn ipv6_size() -> u64 { 16 }
+
+pub fn ipv6_encode(mut out: std.bytes.Bytes, host: str) -> bool {
+    write_host(mut out, host, 6, false)
+}
+
+/// The JS codec prints all eight hextets, without leading zeros or compression.
+pub fn ipv6_decode(mut reader: std.bytes.Reader) -> Option<str> {
+    let .Some(b) = reader.take(16) else { return .None }
+    let text = std.bytes.Bytes.with_capacity(39)
+    for i in 0..8 {
+        if i > 0 { text.push_byte(58) }
+        text.push_hex(std.bytes.load_u16_be(b, 2 * i).to_u64(), 0, .Lower)
+    }
+    try text.to_str_ascii()
+}
+
+pub fn ip_size(host: str) -> u64 {
+    if host.contains(":") { 17 } else { 5 }
+}
+
+pub fn ip_encode(mut out: std.bytes.Bytes, host: str) -> bool {
+    write_host(mut out, host, if host.contains(":") { 6 } else { 4 }, true)
+}
+
+// Reject unknown tags even though v2.19.0 treats every non-4 tag as IPv6.
+priv fn read_host(mut reader: std.bytes.Reader, family: u8) -> Option<str> {
+    match family {
+        4 => ipv4_decode(mut reader),
+        6 => ipv6_decode(mut reader),
+        _ => .None
+    }
+}
+
+pub fn ip_decode(mut reader: std.bytes.Reader) -> Option<str> {
+    let .Some(family) = reader.u8() else { return .None }
+    read_host(mut reader, family)
+}
+
+priv fn read_address(mut reader: std.bytes.Reader, family: u8) -> Option<Address> {
+    let .Some(host) = read_host(mut reader, family) else { return .None }
+    let .Some(port) = port_decode(mut reader) else { return .None }
+    .Some(Address { family, host: move host, port })
+}
+
+pub fn ipv4_address_size() -> u64 { ipv4_size() + port_size() }
+
+pub fn ipv4_address_encode(mut out: std.bytes.Bytes, host: str, port: u16) -> bool {
+    if !ipv4_encode(mut out, host) { return false }
+    port_encode(mut out, port)
+    true
+}
+
+pub fn ipv4_address_decode(mut reader: std.bytes.Reader) -> Option<Address> {
+    read_address(mut reader, 4)
+}
+
+pub fn ipv6_address_size() -> u64 { ipv6_size() + port_size() }
+
+pub fn ipv6_address_encode(mut out: std.bytes.Bytes, host: str, port: u16) -> bool {
+    if !ipv6_encode(mut out, host) { return false }
+    port_encode(mut out, port)
+    true
+}
+
+pub fn ipv6_address_decode(mut reader: std.bytes.Reader) -> Option<Address> {
+    read_address(mut reader, 6)
+}
+
+pub fn ip_address_size(host: str) -> u64 { ip_size(host) + port_size() }
+
+pub fn ip_address_encode(mut out: std.bytes.Bytes, host: str, port: u16) -> bool {
+    if !ip_encode(mut out, host) { return false }
+    port_encode(mut out, port)
+    true
+}
+
+pub fn ip_address_decode(mut reader: std.bytes.Reader) -> Option<Address> {
+    let .Some(family) = reader.u8() else { return .None }
+    read_address(mut reader, family)
+}

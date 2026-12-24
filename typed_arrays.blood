@@ -1,0 +1,121 @@
+namespace compact_encoding
+
+/// A typed array begins with an element count. Signed elements use their
+/// two's-complement bits, independent of the ZigZag codecs for scalar values.
+priv fn read_elements<T>(mut reader: std.bytes.Reader, width: u64,
+    load: ([u8], u64) -> T) -> Option<Vec<T>>
+{
+    let .Some(count) = uint_decode(mut reader) else { return .None }
+    // Guard before multiplication or allocation. The payload can be unaligned.
+    if count > reader.remaining() / width { return .None }
+    let .Some(bytes) = reader.take(count * width) else { return .None }
+    let result = Vec.with_capacity<T>(count)
+    for i in 0..count {
+        result.push(load(bytes, i * width))
+    }
+    .Some(move result)
+}
+
+pub fn uint16array_size(values: [u16]) -> u64 {
+    uint_size(values.len()) + values.len() * 2
+}
+
+pub fn uint16array_encode(mut out: std.bytes.Bytes, values: [u16]) {
+    uint_encode(mut out, values.len())
+    for item in values { out.push_u16_le(item) }
+}
+
+pub fn uint16array_decode(mut reader: std.bytes.Reader) -> Option<Vec<u16>> {
+    read_elements(mut reader, 2, std.bytes.load_u16_le)
+}
+
+pub fn uint32array_size(values: [u32]) -> u64 {
+    uint_size(values.len()) + values.len() * 4
+}
+
+pub fn uint32array_encode(mut out: std.bytes.Bytes, values: [u32]) {
+    uint_encode(mut out, values.len())
+    for item in values { out.push_u32_le(item) }
+}
+
+pub fn uint32array_decode(mut reader: std.bytes.Reader) -> Option<Vec<u32>> {
+    read_elements(mut reader, 4) { b, i => std.bytes.load_u32_le(b, i) }
+}
+
+pub fn int16array_size(values: [i16]) -> u64 {
+    uint_size(values.len()) + values.len() * 2
+}
+
+pub fn int16array_encode(mut out: std.bytes.Bytes, values: [i16]) {
+    uint_encode(mut out, values.len())
+    for item in values { out.push_u16_le(item.to_u16()) }
+}
+
+pub fn int16array_decode(mut reader: std.bytes.Reader) -> Option<Vec<i16>> {
+    read_elements(mut reader, 2, std.bytes.load_i16_le)
+}
+
+pub fn int32array_size(values: [i32]) -> u64 {
+    uint_size(values.len()) + values.len() * 4
+}
+
+pub fn int32array_encode(mut out: std.bytes.Bytes, values: [i32]) {
+    uint_encode(mut out, values.len())
+    for item in values { out.push_u32_le(item.to_u32()) }
+}
+
+pub fn int32array_decode(mut reader: std.bytes.Reader) -> Option<Vec<i32>> {
+    read_elements(mut reader, 4, std.bytes.load_i32_le)
+}
+
+pub fn biguint64array_size(values: [u64]) -> u64 {
+    uint_size(values.len()) + values.len() * 8
+}
+
+pub fn biguint64array_encode(mut out: std.bytes.Bytes, values: [u64]) {
+    uint_encode(mut out, values.len())
+    for item in values { out.push_u64_le(item) }
+}
+
+pub fn biguint64array_decode(mut reader: std.bytes.Reader) -> Option<Vec<u64>> {
+    read_elements(mut reader, 8) { b, i => std.bytes.load_u64_le(b, i) }
+}
+
+pub fn bigint64array_size(values: [i64]) -> u64 {
+    uint_size(values.len()) + values.len() * 8
+}
+
+pub fn bigint64array_encode(mut out: std.bytes.Bytes, values: [i64]) {
+    uint_encode(mut out, values.len())
+    for item in values { out.push_u64_le(item.to_u64()) }
+}
+
+pub fn bigint64array_decode(mut reader: std.bytes.Reader) -> Option<Vec<i64>> {
+    read_elements(mut reader, 8, std.bytes.load_i64_le)
+}
+
+pub fn float32array_size(values: [f32]) -> u64 {
+    uint_size(values.len()) + values.len() * 4
+}
+
+pub fn float32array_encode(mut out: std.bytes.Bytes, values: [f32]) {
+    uint_encode(mut out, values.len())
+    for item in values { out.push_u32_le(item.to_bits()) }
+}
+
+pub fn float32array_decode(mut reader: std.bytes.Reader) -> Option<Vec<f32>> {
+    read_elements(mut reader, 4) { b, i => std.f32.from_bits(std.bytes.load_u32_le(b, i)) }
+}
+
+pub fn float64array_size(values: [f64]) -> u64 {
+    uint_size(values.len()) + values.len() * 8
+}
+
+pub fn float64array_encode(mut out: std.bytes.Bytes, values: [f64]) {
+    uint_encode(mut out, values.len())
+    for item in values { out.push_u64_le(item.to_bits()) }
+}
+
+pub fn float64array_decode(mut reader: std.bytes.Reader) -> Option<Vec<f64>> {
+    read_elements(mut reader, 8) { b, i => std.f64.from_bits(std.bytes.load_u64_le(b, i)) }
+}
