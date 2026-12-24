@@ -1,0 +1,173 @@
+namespace compact_encoding
+
+/// Explicit v2.19.0 any tags. Null represents null, undefined and sparse slots.
+/// Object keys and values are parallel arrays. Keep keys unique.
+@derive(std.Eq)
+pub enum Dynamic {
+    Null,
+    Bool(bool),
+    Text(str),
+    Buffer(Vec<u8>),
+    Uint(u64),
+    Int(i64),
+    Float(f64),
+    Array(Vec<Dynamic>),
+    Object { keys: Vec<str>, values: Vec<Dynamic> },
+    Date(i64)
+}
+
+// A nested object or array should never consume unbounded call stack.
+priv const ANY_DEPTH: u64 = 64
+
+priv fn dynamic_size(value: Dynamic, depth: u64) -> Option<u64> {
+    if depth > ANY_DEPTH { return .None }
+    let payload: u64 = match value {
+        .Null => 0,
+        .Bool(_) => 1,
+        .Text(s) => string_size(s),
+        .Buffer(b) => arraybuffer_size(b),
+        .Uint(n) => uint_size(n),
+        .Int(n) => int_size(n),
+        .Float(_) => float64_size(),
+        .Date(ms) => {
+            let .Some(size) = date_size(ms) else { return .None }
+            size
+        },
+        .Array(items) => {
+            let size = uint_size(items.len())
+            for item in items {
+                let .Some(n) = dynamic_size(item, depth + 1) else { return .None }
+                size += n
+            }
+            size
+        },
+        .Object { keys, values } => {
+            if keys.len() != values.len() { return .None }
+            let seen = std.BTreeSet.new<str>()
+            let size = uint_size(keys.len())
+            for i in 0..keys.len() {
+                if !seen.insert(keys[i].clone()) { return .None }
+                let .Some(n) = dynamic_size(values[i], depth + 1) else { return .None }
+                size += string_size(keys[i]) + n
+            }
+            size
+        }
+    }
+    .Some(1 + payload)
+}
+
+/// Reject invalid dates, inconsistent objects and values nested past 64 levels.
+pub fn any_size(value: Dynamic) -> Option<u64> {
+    dynamic_size(value, 0)
+}
+
+// Values have already been validated by any_size. All ten tags fit one byte.
+priv fn dynamic_write(mut out: std.bytes.Bytes, value: Dynamic) {
+    match value {
+        .Null => out.push_byte(0),
+        .Bool(b) => {
+            out.push_byte(1)
+            out.push_byte(if b { 1 } else { 0 })
+        },
+        .Text(s) => {
+            out.push_byte(2)
+            string_encode(mut out, s)
+        },
+        .Buffer(b) => {
+            out.push_byte(3)
+            arraybuffer_encode(mut out, b)
+        },
+        .Uint(n) => {
+            out.push_byte(4)
+            uint_encode(mut out, n)
+        },
+        .Int(n) => {
+            out.push_byte(5)
+            int_encode(mut out, n)
+        },
+        .Float(n) => {
+            out.push_byte(6)
+            float64_encode(mut out, n)
+        },
+        .Array(items) => {
+            out.push_byte(7)
+            uint_encode(mut out, items.len())
+            for item in items { dynamic_write(mut out, item) }
+        },
+        .Object { keys, values } => {
+            out.push_byte(8)
+            uint_encode(mut out, keys.len())
+            for i in js_key_order(keys) {
+                string_encode(mut out, keys[i])
+                dynamic_write(mut out, values[i])
+            }
+        },
+        .Date(ms) => {
+            out.push_byte(9)
+            let _ = date_encode(mut out, ms)
+        }
+    }
+}
+
+/// Append one complete tagged value. On failure leave the output unchanged.
+pub fn any_encode(mut out: std.bytes.Bytes, value: Dynamic) -> bool {
+    if any_size(value).is_none() { return false }
+    dynamic_write(mut out, value)
+    true
+}
+
+priv fn dynamic_read(mut reader: std.bytes.Reader, depth: u64) -> Option<Dynamic> {
+    if depth > ANY_DEPTH { return .None }
+    let .Some(tag) = uint_decode(mut reader) else { return .None }
+    match tag {
+        0 => .Some(.Null),
+        1 => reader.u8().map { move b => Dynamic.Bool(b == 1) },
+        2 => string_decode(mut reader).map { move s => Dynamic.Text(move s) },
+        3 => {
+            let .Some(data) = buffer_decode(mut reader) else { return .None }
+            let .Some(bytes) = data else { return .Some(.Null) }
+            .Some(.Buffer(std.slice.to_vec(bytes)))
+        },
+        4 => uint_decode(mut reader).map { move n => Dynamic.Uint(n) },
+        5 => int_decode(mut reader).map { move n => Dynamic.Int(n) },
+        6 => float64_decode(mut reader).map { move n => Dynamic.Float(n) },
+        7 => {
+            let .Some(count) = uint_decode(mut reader) else { return .None }
+            if count > reader.remaining() { return .None }
+            let items: Vec<Dynamic> = []
+            for _ in 0..count {
+                let .Some(item) = dynamic_read(mut reader, depth + 1) else { return .None }
+                items.push(move item)
+            }
+            .Some(.Array(move items))
+        },
+        8 => {
+            let .Some(count) = uint_decode(mut reader) else { return .None }
+            if count > reader.remaining() / 2 { return .None }
+            let keys: Vec<str> = []
+            let values: Vec<Dynamic> = []
+            let indices = std.BTreeMap.new<str, u64>()
+            for _ in 0..count {
+                let .Some(key) = string_decode(mut reader) else { return .None }
+                let .Some(item) = dynamic_read(mut reader, depth + 1) else { return .None }
+                // Assignment to an existing JS key retains its first position.
+                if indices.get_cloned(key) is .Some(i) {
+                    values[i] = move item
+                } else {
+                    indices.insert(key.clone(), keys.len())
+                    keys.push(move key)
+                    values.push(move item)
+                }
+            }
+            .Some(.Object { keys: move keys, values: move values })
+        },
+        9 => date_decode(mut reader).map { move n => Dynamic.Date(n) },
+        _ => .None
+    }
+}
+
+/// Unknown tags, malformed input and excess nesting fail with None.
+/// A wire null or empty buffer decodes as Some(Null).
+pub fn any_decode(mut reader: std.bytes.Reader) -> Option<Dynamic> {
+    dynamic_read(mut reader, 0)
+}

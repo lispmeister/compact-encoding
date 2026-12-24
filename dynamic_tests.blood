@@ -1,0 +1,127 @@
+namespace compact_encoding
+
+test "any: upstream nested object, exact bytes and bounded reads" {
+    let v: Dynamic = .Object {
+        keys: ["hello", "num", "neg", "arr", "nest", "today", "float"],
+        values: [
+            .Text("world"), .Uint(42), .Int(-42),
+            .Array([
+                .Object { keys: ["yes"], values: [.Uint(1)] },
+                .Object { keys: ["no"], values: [.Bool(false)] }
+            ]),
+            .Object { keys: [], values: [] },
+            .Date(1700000000123), .Float(0.54)
+        ]
+    }
+    let bytes = std.bytes.Bytes.new()
+    assert any_encode(mut bytes, v)
+    assert any_size(v) == .Some(bytes.len())
+    assert std.enc.hex_str(bytes) == "08070568656c6c6f0205776f726c64036e756d042a036e6567055303617272070208010379657304010801026e6f0100046e657374080005746f64617909fff6d0ca9f1703000005666c6f61740648e17a14ae47e13f"
+    let reader = std.bytes.Reader.new(bytes)
+    assert any_decode(mut reader) == .Some(v)
+    assert reader.pos() == bytes.len()
+    assert any_decode(mut reader).is_none()
+    for end in 0..bytes.len() {
+        let short = std.bytes.Reader.new(bytes.view_range(0, end))
+        assert any_decode(mut short).is_none()
+        assert short.pos() <= end
+    }
+}
+
+test "any: sparse array entries use the null tag" {
+    let sparse: Dynamic = .Array([.Null, .Null, .Null])
+    let bytes = std.bytes.Bytes.new()
+    assert any_encode(mut bytes, sparse)
+    assert std.enc.hex_str(bytes) == "0703000000"
+    let reader = std.bytes.Reader.new(bytes)
+    assert any_decode(mut reader) == .Some(sparse)
+}
+
+test "any: all ten tags at arbitrary offsets" {
+    let entries: Vec<Dynamic> = [
+        .Null, .Bool(true), .Text("Ω"), .Buffer([0, 255]), .Uint(42),
+        .Int(-42), .Float(0.54), .Array([]), .Object { keys: [], values: [] }, .Date(-1)
+    ]
+    let bytes = std.bytes.Bytes.new()
+    for item in entries {
+        let before = bytes.len()
+        assert any_encode(mut bytes, item)
+        assert any_size(item) == .Some(bytes.len() - before)
+    }
+    assert std.enc.hex_str(bytes) == "0001010202cea9030200ff042a05530648e17a14ae47e13f070008000901"
+    let reader = std.bytes.Reader.new(bytes)
+    let offset: u64 = 0
+    for item in entries {
+        offset += any_size(item).get()?
+        let decoded = any_decode(mut reader).get()?
+        assert decoded == item
+        assert reader.pos() == offset
+    }
+    assert reader.is_empty()
+}
+
+test "any: JS object key ordering and last duplicate value" {
+    let bytes = std.bytes.Bytes.new()
+    let v: Dynamic = .Object {
+        keys: ["2", "b", "1", "z"],
+        values: [.Uint(2), .Bool(false), .Uint(1), .Text("hello")]
+    }
+    assert any_encode(mut bytes, v)
+    assert std.enc.hex_str(bytes) == "0804013104010132040201620100017a020568656c6c6f"
+    let duplicate: [u8; 10] = [8, 2, 1, 120, 4, 1, 1, 120, 4, 2]
+    let reader = std.bytes.Reader.new(duplicate)
+    let collapsed: Dynamic = .Object { keys: ["x"], values: [.Uint(2)] }
+    assert any_decode(mut reader) == .Some(collapsed)
+    assert reader.is_empty()
+}
+
+test "any: null buffers, noncanonical booleans and unknown tags" {
+    let bytes: [u8; 9] = [3, 0, 1, 2, 10, 0xfd, 0, 1, 0]
+    let reader = std.bytes.Reader.new(bytes)
+    assert any_decode(mut reader) == .Some(.Null)
+    assert any_decode(mut reader) == .Some(.Bool(false))
+    assert any_decode(mut reader).is_none()
+    assert reader.pos() == 5
+    assert any_decode(mut reader).is_none()
+    assert reader.pos() == 8
+    assert any_decode(mut reader) == .Some(.Null)
+}
+
+test "any: malformed objects and dates leave previous bytes untouched" {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(99)
+    let invalid: Vec<Dynamic> = [
+        .Object { keys: ["key"], values: [] },
+        .Object { keys: ["x", "x"], values: [.Uint(1), .Uint(2)] },
+        .Array([.Bool(true), .Date(8640000000000001)])
+    ]
+    for item in invalid {
+        assert any_size(item).is_none()
+        assert !any_encode(mut out, item)
+    }
+    assert out.len() == 1
+    assert out.byte(0) == 99
+}
+
+test "any: reject impossible counts and excessive nesting" {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_byte(7)
+    uint_encode(mut bytes, std.u64.MAX)
+    let short = std.bytes.Reader.new(bytes)
+    assert any_decode(mut short).is_none()
+
+    bytes.clear()
+    let nested: Dynamic = .Null
+    for _ in 0..64 { nested = .Array([move nested]) }
+    assert any_encode(mut bytes, nested)
+    let ok = std.bytes.Reader.new(bytes)
+    assert any_decode(mut ok).is_some()
+    let excessive: Dynamic = .Array([move nested])
+    assert any_size(excessive).is_none()
+    let input = std.bytes.Bytes.new()
+    input.push_byte(7)
+    input.push_byte(1)
+    input.push_bytes(bytes)
+    let deep = std.bytes.Reader.new(input)
+    assert any_decode(mut deep).is_none()
+}
