@@ -1,0 +1,40 @@
+namespace compact_encoding
+
+/// Size in bytes of the shortest encoding, including any width marker.
+pub fn uint_size(value: u64) -> u64 {
+    if value <= 0xfc { return 1 }
+    if value <= 0xffff { return 3 }
+    if value <= 0xffffffff { return 5 }
+    return 9
+}
+
+/// Append one unsigned integer. Multi-byte payloads are little-endian.
+pub fn uint_encode(mut out: std.bytes.Bytes, value: u64) {
+    match uint_size(value) {
+        1 => out.push_byte(value.to_u8()),
+        3 => {
+            out.push_byte(0xfd)
+            out.push_u16_le(value.to_u16())
+        },
+        5 => {
+            out.push_byte(0xfe)
+            out.push_u32_le(value.to_u32())
+        },
+        _ => {
+            out.push_byte(0xff)
+            out.push_u64_le(value)
+        }
+    }
+}
+
+/// Read one integer, accepting wider encodings as the JS codec does.
+/// A short payload leaves the reader just after the marker. EOF consumes nothing.
+pub fn uint_decode(mut reader: std.bytes.Reader) -> Option<u64> {
+    let .Some(tag) = reader.u8() else { return .None }
+    match tag {
+        0xfd => reader.u16_le().map { move n => n.to_u64() },
+        0xfe => reader.u32_le().map { move n => n.to_u64() },
+        0xff => reader.u64_le(),
+        _ => .Some(tag.to_u64())
+    }
+}

@@ -1,0 +1,85 @@
+namespace compact_encoding
+
+test "uint: upstream v2.19.0 sequence and cursor" {
+    let values: [u64; 3] = [42, 4200, 9007199254740991]
+    let offsets: [u64; 3] = [1, 4, 13]
+    let expected: [u8; 13] = [
+        42, 0xfd, 0x68, 0x10,
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x1f, 0
+    ]
+    let size: u64 = 0
+    for i in 0..values.len() {
+        size += uint_size(values[i])
+        assert size == offsets[i]
+    }
+    let bytes = std.bytes.Bytes.with_capacity(size)
+    for i in 0..values.len() {
+        uint_encode(mut bytes, values[i])
+        assert bytes.len() == offsets[i]
+        assert bytes.view_of() == expected[..offsets[i]]
+    }
+    let reader = std.bytes.Reader.new(expected)
+    for i in 0..values.len() {
+        assert uint_decode(mut reader) == .Some(values[i])
+        assert reader.pos() == offsets[i]
+    }
+    assert uint_decode(mut reader).is_none()
+    assert reader.pos() == size
+}
+
+test "uint: width transitions and little-endian payloads" {
+    let values: [u64; 10] = [
+        0, 0xfc, 0xfd, 0xffff, 0x10000, 0xffffffff,
+        0x100000000, 0x20000000000000, 0x0807060504030201, std.u64.MAX
+    ]
+    let widths: [u64; 10] = [1, 1, 3, 3, 5, 5, 9, 9, 9, 9]
+    let expected: [u8; 54] = [
+        0, 0xfc,
+        0xfd, 0xfd, 0,
+        0xfd, 0xff, 0xff,
+        0xfe, 0, 0, 1, 0,
+        0xfe, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0, 0, 0, 0, 1, 0, 0, 0,
+        0xff, 0, 0, 0, 0, 0, 0, 0x20, 0,
+        0xff, 1, 2, 3, 4, 5, 6, 7, 8,
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff
+    ]
+    let bytes = std.bytes.Bytes.new()
+    let reader = std.bytes.Reader.new(expected)
+    for i in 0..values.len() {
+        assert uint_size(values[i]) == widths[i]
+        uint_encode(mut bytes, values[i])
+        assert uint_decode(mut reader) == .Some(values[i])
+        assert reader.pos() == bytes.len()
+    }
+    assert bytes.view_of() == expected[..]
+    assert reader.remaining() == 0
+}
+
+test "uint: truncated reads consume only the available marker" {
+    let values: [u64; 4] = [1, 0xfd, 0x10000, 0x100000000]
+    for value in values {
+        let bytes = std.bytes.Bytes.new()
+        uint_encode(mut bytes, value)
+        for end in 0..bytes.len() {
+            let reader = std.bytes.Reader.new(bytes.view_range(0, end))
+            assert uint_decode(mut reader).is_none()
+            assert reader.pos() == (if end == 0 { 0 } else { 1 })
+        }
+    }
+}
+
+test "uint: wider encodings are accepted without consuming the next value" {
+    let bytes: [u8; 18] = [
+        0xfd, 42, 0,
+        0xfe, 42, 0, 0, 0,
+        0xff, 42, 0, 0, 0, 0, 0, 0, 0,
+        7
+    ]
+    let reader = std.bytes.Reader.new(bytes)
+    for i in 0..3 {
+        assert uint_decode(mut reader) == .Some(42)
+    }
+    assert reader.remaining() == 1
+    assert uint_decode(mut reader) == .Some(7)
+}
