@@ -1,0 +1,77 @@
+namespace compact_encoding
+
+pub fn bool_size(value: bool) -> u64 { 1 }
+
+pub fn bool_encode(mut out: std.bytes.Bytes, value: bool) {
+    out.push_byte(if value { 1 } else { 0 })
+}
+
+/// Compact Encoding recognizes exactly the byte 1 as true.
+pub fn bool_decode(mut reader: std.bytes.Reader) -> Option<bool> {
+    reader.u8().map { move byte => byte == 1 }
+}
+
+/// Nested decoders receive a reader snapshot and return the result and end
+/// position. This keeps callbacks from writing to the reader's borrowed bytes.
+pub fn read_bool(source: std.bytes.Reader) -> (Option<bool>, u64) {
+    let reader = source
+    let value = bool_decode(mut reader)
+    (value, reader.pos())
+}
+
+priv fn read_item<T>(mut reader: std.bytes.Reader, decode: std.bytes.Reader -> (Option<T>, u64)) -> Option<T> {
+    let (value, end) = decode(reader)
+    if end < reader.pos() || reader.seek(end).is_none() { return .None }
+    move value
+}
+
+pub fn raw_array_size<T>(values: [T], size: T -> u64) -> u64 {
+    let len: u64 = 0
+    for value in values { len += size(value) }
+    len
+}
+
+pub fn raw_array_encode<T>(
+    mut out: std.bytes.Bytes, values: [T], encode: (mut std.bytes.Bytes, T) -> ()
+) {
+    for value in values { encode(mut out, value) }
+}
+
+/// The enclosing reader must delimit a raw array. Reject element codecs
+/// that return success without consuming input, since no count is present.
+pub fn raw_array_decode<T>(
+    mut reader: std.bytes.Reader, decode: std.bytes.Reader -> (Option<T>, u64)
+) -> Option<Vec<T>> {
+    let values = Vec.new<T>()
+    while !reader.is_empty() {
+        let start = reader.pos()
+        let .Some(value) = read_item(mut reader, decode) else { return .None }
+        if reader.pos() <= start { return .None }
+        values.push(move value)
+    }
+    .Some(move values)
+}
+
+pub fn array_size<T>(values: [T], size: T -> u64) -> u64 {
+    uint_size(values.len()) + raw_array_size(values, size)
+}
+
+pub fn array_encode<T>(
+    mut out: std.bytes.Bytes, values: [T], encode: (mut std.bytes.Bytes, T) -> ()
+) {
+    uint_encode(mut out, values.len())
+    raw_array_encode(mut out, values, encode)
+}
+
+pub fn array_decode<T>(
+    mut reader: std.bytes.Reader, decode: std.bytes.Reader -> (Option<T>, u64)
+) -> Option<Vec<T>> {
+    let .Some(count) = uint_decode(mut reader) else { return .None }
+    if count > 0x100000 { return .None }
+    let values = Vec.new<T>()
+    for _ in 0..count {
+        let .Some(value) = read_item(mut reader, decode) else { return .None }
+        values.push(move value)
+    }
+    .Some(move values)
+}

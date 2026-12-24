@@ -1,0 +1,38 @@
+namespace compact_encoding
+
+test "framed: upstream uint examples" {
+    let out = std.bytes.Bytes.new()
+    let expected: [u8; 6] = [1, 42, 3, 0xfd, 0x68, 0x10]
+    assert frame_size<u64>(42, uint_size) == 2
+    assert frame_encode<u64>(mut out, 42, uint_size, uint_encode)
+    assert out.view_of() == expected[..2]
+    assert frame_size<u64>(4200, uint_size) == 4
+    assert frame_encode<u64>(mut out, 4200, uint_size, uint_encode)
+    assert out.view_of() == expected[..]
+    let reader = std.bytes.Reader.new(out)
+    assert frame_decode<u64>(mut reader, read_uint) == .Some(42)
+    assert reader.pos() == 2
+    assert frame_decode<u64>(mut reader, read_uint) == .Some(4200)
+    assert reader.is_empty()
+    assert frame_decode<u64>(mut reader, read_uint).is_none()
+}
+
+test "frame: skip unused bytes and bound child reads" {
+    let bytes: [u8; 8] = [3, 42, 1, 2, 2, 0xfd, 0x68, 0x10]
+    let reader = std.bytes.Reader.new(bytes)
+    assert frame_decode<u64>(mut reader, read_uint) == .Some(42)
+    assert reader.pos() == 4
+    assert frame_decode<u64>(mut reader, read_uint).is_none()
+    assert reader.u8() == .Some(0x10)
+    // Reject a truncated frame even when its first field fits.
+    let short = std.bytes.Reader.new(bytes[..2])
+    assert frame_decode<u64>(mut short, read_uint).is_none()
+    assert short.pos() == 1
+}
+
+test "frame: roll back encoding on size mismatch" {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(17)
+    assert !frame_encode<u64>(mut out, 42, { _ => 2 }, uint_encode)
+    assert out.len() == 1 && out.byte(0) == 17
+}

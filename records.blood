@@ -1,0 +1,69 @@
+namespace compact_encoding
+
+pub fn record_size<V>(record: Map<str, V>, key_size: str -> u64, value_size: V -> u64) -> u64 {
+    let len = uint_size(record.len())
+    let keys = record.keys_view()
+    let values = record.values_view()
+    for i in 0..record.len() {
+        len += key_size(keys[i]) + value_size(values[i])
+    }
+    len
+}
+
+/// Encode Object.keys order, including numeric property names.
+pub fn record_encode<V>(
+    mut out: std.bytes.Bytes, record: Map<str, V>,
+    key_encode: (mut std.bytes.Bytes, str) -> (),
+    value_encode: (mut std.bytes.Bytes, V) -> ()
+) {
+    uint_encode(mut out, record.len())
+    let keys = record.keys_view()
+    let values = record.values_view()
+    for i in js_key_order(keys) {
+        key_encode(mut out, keys[i])
+        value_encode(mut out, values[i])
+    }
+}
+
+/// Each pair must consume at least one byte. Repeated keys keep the last value.
+pub fn record_decode<V>(
+    mut reader: std.bytes.Reader,
+    key_decode: std.bytes.Reader -> (Option<str>, u64),
+    value_decode: std.bytes.Reader -> (Option<V>, u64)
+) -> Option<Map<str, V>> {
+    let .Some(count) = uint_decode(mut reader) else { return .None }
+    if count > reader.remaining() { return .None }
+    let record = Map.new<str, V>()
+    for _ in 0..count {
+        let start = reader.pos()
+        let .Some(key) = read_item(mut reader, key_decode) else { return .None }
+        let .Some(value) = read_item(mut reader, value_decode) else { return .None }
+        if reader.pos() <= start { return .None }
+        record.insert(move key, move value)
+    }
+    .Some(move record)
+}
+
+pub fn read_string(source: std.bytes.Reader) -> (Option<str>, u64) {
+    let reader = source
+    let value = string_decode(mut reader)
+    (move value, reader.pos())
+}
+
+pub fn string_record_size(record: Map<str, str>) -> u64 {
+    record_size(record, string_size, string_size)
+}
+
+pub fn string_record_encode(mut out: std.bytes.Bytes, record: Map<str, str>) {
+    record_encode(mut out, record, string_encode, string_encode)
+}
+
+pub fn string_record_decode(mut reader: std.bytes.Reader) -> Option<Map<str, str>> {
+    record_decode<str>(mut reader, read_string, read_string)
+}
+
+pub fn read_string_record(source: std.bytes.Reader) -> (Option<Map<str, str>>, u64) {
+    let reader = source
+    let value = string_record_decode(mut reader)
+    (move value, reader.pos())
+}

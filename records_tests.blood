@@ -1,0 +1,71 @@
+namespace compact_encoding
+
+test "record: upstream string keys and values" {
+    let record = Map.new<str, str>()
+    record.insert("a", "hello")
+    record.insert("b", "world")
+    assert record_size(record, string_size, string_size) == 17
+    let out = std.bytes.Bytes.new()
+    record_encode(mut out, record, string_encode, string_encode)
+    assert out.view_of() == b"\x02\x01a\x05hello\x01b\x05world"[..]
+    let reader = std.bytes.Reader.new(out)
+    let decoded = record_decode<str>(mut reader, read_string, read_string).get()?
+    assert decoded.get("a")? == "hello" && decoded.get("b")? == "world"
+    assert reader.pos() == out.len()
+}
+
+test "record: upstream nested record" {
+    let a = Map.new<str, str>()
+    a.insert("b", "record")
+    let c = Map.new<str, str>()
+    c.insert("d", "nested")
+    c.insert("e", "test")
+    let input = Map.new<str, Map<str, str>>()
+    input.insert("a", move a)
+    input.insert("c", move c)
+    let out = std.bytes.Bytes.new()
+    record_encode(mut out, input, string_encode, string_record_encode)
+    assert out.len() == record_size(input, string_size, string_record_size)
+    assert out.view_of() == b"\x02\x01a\x01\x01b\x06record\x01c\x02\x01d\x06nested\x01e\x04test"[..]
+    let reader = std.bytes.Reader.new(out)
+    let decoded = record_decode<Map<str, str>>(mut reader, read_string, read_string_record).get()?
+    assert decoded.get("a")?.get("b")? == "record"
+    assert decoded.get("c")?.get("d")? == "nested"
+    assert decoded.get("c")?.get("e")? == "test"
+    assert reader.pos() == out.len()
+}
+
+test "stringRecord: upstream shortcut and empty input" {
+    let record = Map.new<str, str>()
+    let out = std.bytes.Bytes.new()
+    string_record_encode(mut out, record)
+    assert out.len() == 1 && out.byte(0) == 0
+    record.insert("a", "hello")
+    record.insert("b", "world")
+    string_record_encode(mut out, record)
+    assert out.len() == 1 + string_record_size(record)
+    let reader = std.bytes.Reader.new(out)
+    assert string_record_decode(mut reader).get()?.is_empty()
+    let decoded = string_record_decode(mut reader).get()?
+    assert decoded.get("a")? == "hello" && decoded.get("b")? == "world"
+    assert reader.is_empty()
+    assert string_record_decode(mut reader).is_none()
+}
+
+test "record: property order, duplicate keys and truncation" {
+    let record = Map.new<str, u64>()
+    record.insert("z", 1)
+    record.insert("11", 2)
+    record.insert("3", 3)
+    record.insert("a", 4)
+    let out = std.bytes.Bytes.new()
+    record_encode(mut out, record, string_encode, uint_encode)
+    assert out.view_of() == b"\x04\x013\x03\x0211\x02\x01z\x01\x01a\x04"[..]
+    let reader = std.bytes.Reader.new(b"\x02\x01k\x01\x01k\x02")
+    let decoded = record_decode<u64>(mut reader, read_string, read_uint).get()?
+    assert decoded.len() == 1 && decoded.get("k")? == 2
+    for end in 0..out.len() {
+        let short = std.bytes.Reader.new(out.view_range(0, end))
+        assert record_decode<u64>(mut short, read_string, read_uint).is_none()
+    }
+}

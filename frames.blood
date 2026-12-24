@@ -1,0 +1,38 @@
+namespace compact_encoding
+
+pub fn frame_size<T>(value: T, size: T -> u64) -> u64 {
+    let length = size(value)
+    uint_size(length) + length
+}
+
+/// The child encoder must append exactly the predicted number of bytes.
+pub fn frame_encode<T>(
+    mut out: std.bytes.Bytes, value: T, size: T -> u64, encode: (mut std.bytes.Bytes, T) -> ()
+) -> bool {
+    let start = out.len()
+    let length = size(value)
+    uint_encode(mut out, length)
+    let payload = out.len()
+    encode(mut out, value)
+    if out.len() - payload != length {
+        out.truncate(start)
+        return false
+    }
+    true
+}
+
+/// Consume the declared frame and skip unused bytes. The child sees only
+/// the frame contents and reports its position relative to the frame.
+pub fn frame_decode<T>(
+    mut reader: std.bytes.Reader, decode: std.bytes.Reader -> (Option<T>, u64)
+) -> Option<T> {
+    let .Some(payload) = arraybuffer_decode(mut reader) else { return .None }
+    let child = std.bytes.Reader.new(payload)
+    read_item(mut child, decode)
+}
+
+pub fn read_uint(source: std.bytes.Reader) -> (Option<u64>, u64) {
+    let reader = source
+    let value = uint_decode(mut reader)
+    (value, reader.pos())
+}

@@ -1,0 +1,64 @@
+namespace compact_encoding
+
+test "array: upstream bool sequences" {
+    let first: [bool; 3] = [true, false, true]
+    let second: [bool; 4] = [false, false, true, true]
+    let expected: [u8; 9] = [3, 1, 0, 1, 4, 0, 0, 1, 1]
+    let size = array_size(first, bool_size)
+    assert size == 4
+    size += array_size(second, bool_size)
+    assert size == 9
+    let out = std.bytes.Bytes.with_capacity(size)
+    array_encode(mut out, first, bool_encode)
+    assert out.view_of() == expected[..4]
+    array_encode(mut out, second, bool_encode)
+    assert out.view_of() == expected[..]
+    let reader = std.bytes.Reader.new(expected)
+    assert array_decode<bool>(mut reader, read_bool).get()?.view_of() == first[..]
+    assert reader.pos() == 4
+    assert array_decode<bool>(mut reader, read_bool).get()?.view_of() == second[..]
+    assert reader.pos() == size
+    assert array_decode<bool>(mut reader, read_bool).is_none()
+}
+
+test "raw array: upstream concatenated sequences and empty EOF" {
+    let one: [bool; 1] = [true]
+    let out = std.bytes.Bytes.new()
+    let size = raw_array_size(one, bool_size)
+    assert size == 1
+    raw_array_encode(mut out, one, bool_encode)
+    assert out.len() == size
+    raw_array_encode(mut out, one, bool_encode)
+    assert out.len() == 2 * size
+    let expected: [u8; 2] = [1, 1]
+    assert out.view_of() == expected[..]
+    let reader = std.bytes.Reader.new(out)
+    let pair: [bool; 2] = [true, true]
+    assert raw_array_decode<bool>(mut reader, read_bool).get()?.view_of() == pair[..]
+    assert reader.is_empty()
+    assert raw_array_decode<bool>(mut reader, read_bool).get()?.is_empty()
+}
+
+test "array: item count limit, empty, malformed and short input" {
+    let out = std.bytes.Bytes.new()
+    uint_encode(mut out, 0)
+    uint_encode(mut out, 0x100001)
+    uint_encode(mut out, 2)
+    out.push_byte(2)
+    let reader = std.bytes.Reader.new(out)
+    assert array_decode<bool>(mut reader, read_bool).get()?.is_empty()
+    assert array_decode<bool>(mut reader, read_bool).is_none()
+    assert reader.pos() == 6
+    // A non-1 byte decodes as false. The second item is missing.
+    let probe = reader
+    assert uint_decode(mut probe) == .Some(2)
+    assert bool_decode(mut probe) == .Some(false)
+    assert array_decode<bool>(mut reader, read_bool).is_none()
+}
+
+test "raw array: reject stalled or out-of-range element readers" {
+    let reader = std.bytes.Reader.new(b"a")
+    assert raw_array_decode<bool>(mut reader, { r => (.Some(true), r.pos()) }).is_none()
+    assert raw_array_decode<bool>(mut reader, { r => (.Some(true), r.pos() + 2) }).is_none()
+    assert reader.pos() == 0
+}
