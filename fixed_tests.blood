@@ -1,0 +1,85 @@
+namespace compact_encoding
+
+test "fixed32: upstream consecutive fields and EOF" {
+    let a = std.bytes.Bytes.new()
+    let b = std.bytes.Bytes.new()
+    a.resize(32, 97)
+    b.resize(32, 98)
+    let out = std.bytes.Bytes.new()
+    assert fixed32_size(a) == .Some(32)
+    assert fixed32_encode(mut out, a)
+    assert out.view_of() == a.view_of()
+    assert fixed32_encode(mut out, b)
+    assert out.len() == 64
+    assert out.view_range(32, 64) == b.view_of()
+    let r = std.bytes.Reader.new(out.view_of())
+    assert fixed32_decode(mut r) == .Some(a.view_of())
+    assert r.pos() == 32
+    assert fixed32_decode(mut r) == .Some(b.view_of())
+    assert r.pos() == 64
+    assert fixed32_decode(mut r).is_none()
+}
+
+test "fixed64: upstream consecutive fields and EOF" {
+    let a = std.bytes.Bytes.new()
+    let b = std.bytes.Bytes.new()
+    a.resize(64, 97)
+    b.resize(64, 98)
+    let out = std.bytes.Bytes.new()
+    assert fixed64_size(a) == .Some(64)
+    assert fixed64_encode(mut out, a)
+    assert out.view_of() == a.view_of()
+    assert fixed64_encode(mut out, b)
+    assert out.len() == 128
+    assert out.view_range(64, 128) == b.view_of()
+    let r = std.bytes.Reader.new(out.view_of())
+    assert fixed64_decode(mut r) == .Some(a.view_of())
+    assert r.pos() == 64
+    assert fixed64_decode(mut r) == .Some(b.view_of())
+    assert r.pos() == 128
+    assert fixed64_decode(mut r).is_none()
+}
+
+test "fixed n: upstream three-byte fields, partial read and zero width" {
+    let bytes: [u8; 6] = [97, 97, 97, 98, 98, 98]
+    let out = std.bytes.Bytes.new()
+    assert fixed_size(3, bytes[..3]) == .Some(3)
+    assert fixed_encode(mut out, 3, bytes[..3])
+    assert out.view_of() == bytes[..3]
+    assert fixed_encode(mut out, 3, bytes[3..])
+    assert out.view_of() == bytes[..]
+    let r = std.bytes.Reader.new(bytes)
+    assert fixed_decode(mut r, 3) == .Some(bytes[..3])
+    assert r.pos() == 3
+    assert fixed_decode(mut r, 3) == .Some(bytes[3..])
+    assert r.pos() == 6
+    assert fixed_decode(mut r, 3).is_none()
+    assert r.seek(4).is_some()
+    assert fixed_decode(mut r, 3).is_none()
+    assert r.pos() == 4
+    assert fixed_decode(mut r, std.u64.MAX).is_none()
+    assert fixed_decode(mut r, 0) == .Some(bytes[..0])
+    assert r.pos() == 4
+}
+
+test "fixed: reject short and long inputs without appending" {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(1)
+    let inputs: [u64; 2] = [1, 500]
+    for n in inputs {
+        let data = std.bytes.Bytes.new()
+        data.resize(n, 0xaa)
+        assert fixed32_size(data).is_none()
+        assert fixed64_size(data).is_none()
+        assert fixed_size(100, data).is_none()
+        assert !fixed32_encode(mut out, data)
+        assert !fixed64_encode(mut out, data)
+        assert !fixed_encode(mut out, 100, data)
+        assert out.len() == 1
+        assert out.byte(0) == 1
+    }
+    let r = std.bytes.Reader.new(out.view_of())
+    assert fixed32_decode(mut r).is_none()
+    assert fixed64_decode(mut r).is_none()
+    assert r.pos() == 0
+}

@@ -1,0 +1,65 @@
+namespace compact_encoding
+
+/// Like c.buffer, null and empty inputs both encode as a zero length.
+pub fn buffer_size(value: Option<[u8]>) -> u64 {
+    let .Some(data) = value else { return 1 }
+    arraybuffer_size(data)
+}
+
+pub fn buffer_encode(mut out: std.bytes.Bytes, value: Option<[u8]>) {
+    if value is .Some(data) {
+        arraybuffer_encode(mut out, data)
+    } else {
+        out.push_byte(0)
+    }
+}
+
+/// Outer None is a short frame. Some(None) is a decoded JS null.
+/// Returned slices borrow the reader until the next mutation.
+pub fn buffer_decode(mut reader: std.bytes.Reader) -> Option<Option<[u8]>> {
+    let .Some(data) = arraybuffer_decode(mut reader) else { return .None }
+    if data.len() == 0 { return .Some(.None) }
+    .Some(.Some(data))
+}
+
+pub fn arraybuffer_size(value: [u8]) -> u64 {
+    uint_size(value.len()) + value.len()
+}
+
+pub fn arraybuffer_encode(mut out: std.bytes.Bytes, value: [u8]) {
+    uint_encode(mut out, value.len())
+    out.push_bytes(value)
+}
+
+/// Preserve empty arrays. Reject a short payload before any allocation.
+/// JS arraybuffer can zero-fill missing bytes and overrun the frame cursor.
+pub fn arraybuffer_decode(mut reader: std.bytes.Reader) -> Option<[u8]> {
+    let .Some(n) = uint_decode(mut reader) else { return .None }
+    reader.take(n)
+}
+
+pub fn raw_size(value: [u8]) -> u64 {
+    value.len()
+}
+
+pub fn raw_encode(mut out: std.bytes.Bytes, value: [u8]) {
+    out.push_bytes(value)
+}
+
+/// Consume the current frame, including an empty frame at EOF.
+pub fn raw_decode(mut reader: std.bytes.Reader) -> Option<[u8]> {
+    let n = reader.remaining()
+    reader.take(n)
+}
+
+pub fn raw_uint8array_size(value: [u8]) -> u64 {
+    raw_size(value)
+}
+
+pub fn raw_uint8array_encode(mut out: std.bytes.Bytes, value: [u8]) {
+    raw_encode(mut out, value)
+}
+
+pub fn raw_uint8array_decode(mut reader: std.bytes.Reader) -> Option<[u8]> {
+    raw_decode(mut reader)
+}

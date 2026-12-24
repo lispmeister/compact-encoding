@@ -1,0 +1,113 @@
+namespace compact_encoding
+
+test "buffer: upstream hi, hello, null and empty" {
+    let a = std.bytes.of_str("hi")
+    let b = std.bytes.of_str("hello")
+    let expected: [u8; 10] = [2, 104, 105, 5, 104, 101, 108, 108, 111, 0]
+    assert buffer_size(.Some(a.view_of())) == 3
+    assert buffer_size(.Some(b.view_of())) == 6
+    assert buffer_size(.None) == 1
+    let out = std.bytes.Bytes.new()
+    buffer_encode(mut out, .Some(a.view_of()))
+    assert out.view_of() == expected[..3]
+    buffer_encode(mut out, .Some(b.view_of()))
+    assert out.view_of() == expected[..9]
+    buffer_encode(mut out, .None)
+    assert out.view_of() == expected[..]
+    let r = std.bytes.Reader.new(expected)
+    assert buffer_decode(mut r) == .Some(.Some(a.view_of()))
+    assert r.pos() == 3
+    assert buffer_decode(mut r) == .Some(.Some(b.view_of()))
+    assert r.pos() == 9
+    assert buffer_decode(mut r) == .Some(.None)
+    assert r.pos() == 10
+    assert buffer_decode(mut r).is_none()
+    out.clear()
+    buffer_encode(mut out, .Some(a[..0]))
+    assert out.view_of() == expected[9..]
+}
+
+test "arraybuffer: upstream four and eight bytes, then empty" {
+    let a = std.bytes.of_str("aaaa")
+    let b = std.bytes.of_str("bbbbbbbb")
+    let expected: [u8; 15] = [4, 97, 97, 97, 97, 8, 98, 98, 98, 98, 98, 98, 98, 98, 0]
+    let out = std.bytes.Bytes.new()
+    assert arraybuffer_size(a) == 5
+    assert arraybuffer_size(b) == 9
+    arraybuffer_encode(mut out, a)
+    assert out.view_of() == expected[..5]
+    arraybuffer_encode(mut out, b)
+    assert out.view_of() == expected[..14]
+    arraybuffer_encode(mut out, expected[..0])
+    assert out.view_of() == expected[..]
+    let r = std.bytes.Reader.new(expected)
+    assert arraybuffer_decode(mut r) == .Some(a.view_of())
+    assert r.pos() == 5
+    assert arraybuffer_decode(mut r) == .Some(b.view_of())
+    assert r.pos() == 14
+    assert arraybuffer_decode(mut r) == .Some(expected[..0])
+    assert r.pos() == 15
+    assert arraybuffer_decode(mut r).is_none()
+}
+
+test "raw: consume only the remainder of the current frame" {
+    let hi = std.bytes.of_str("hi")
+    let out = std.bytes.Bytes.new()
+    assert raw_size(hi) == 2
+    raw_encode(mut out, hi)
+    assert out.view_of() == hi.view_of()
+    let framed: [u8; 4] = [0, 104, 105, 99]
+    let r = std.bytes.Reader.new(framed[..3])
+    assert r.u8() == .Some(0)
+    assert raw_decode(mut r) == .Some(hi.view_of())
+    assert r.pos() == 3
+    assert raw_decode(mut r) == .Some(framed[..0])
+}
+
+test "raw uint8array: concatenate writes and decode empty at EOF" {
+    let bytes: [u8; 4] = [1, 2, 3, 4]
+    let out = std.bytes.Bytes.new()
+    assert raw_uint8array_size(bytes[..2]) == 2
+    raw_uint8array_encode(mut out, bytes[..2])
+    assert out.len() == 2
+    raw_uint8array_encode(mut out, bytes[2..])
+    assert out.view_of() == bytes[..]
+    let r = std.bytes.Reader.new(bytes)
+    assert raw_uint8array_decode(mut r) == .Some(bytes[..])
+    assert r.pos() == 4
+    assert raw_uint8array_decode(mut r) == .Some(bytes[..0])
+    assert r.pos() == 4
+}
+
+test "buffers: reject partial and oversized payloads after their prefixes" {
+    let bytes: [u8; 4] = [3, 0, 1, 2]
+    for end in 1..4 {
+        let r = std.bytes.Reader.new(bytes[..end])
+        assert buffer_decode(mut r).is_none()
+        assert r.pos() == 1
+        let r2 = std.bytes.Reader.new(bytes[..end])
+        assert arraybuffer_decode(mut r2).is_none()
+        assert r2.pos() == 1
+    }
+    let out = std.bytes.Bytes.new()
+    uint_encode(mut out, std.u64.MAX)
+    let r = std.bytes.Reader.new(out.view_of())
+    assert arraybuffer_decode(mut r).is_none()
+    assert r.pos() == 9
+}
+
+test "buffers: multi-byte byte count and a subview at a nonzero offset" {
+    let source = std.bytes.Bytes.new()
+    source.resize(254, 0x7f)
+    let view = source.view_range(1, 254)
+    assert buffer_size(.Some(view)) == 256
+    assert arraybuffer_size(view) == 256
+    let out = std.bytes.Bytes.new()
+    buffer_encode(mut out, .Some(view))
+    let prefix: [u8; 3] = [0xfd, 0xfd, 0]
+    assert out.view_range(0, 3) == prefix[..]
+    assert out.view_range(3, 256) == view
+    let r = std.bytes.Reader.new(out.view_of())
+    assert buffer_decode(mut r) == .Some(.Some(view))
+    assert r.pos() == 256
+}

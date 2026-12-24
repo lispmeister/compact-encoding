@@ -1,0 +1,41 @@
+namespace compact_encoding
+
+/// Fixed fields carry no prefix. Reject a value of the wrong width before writing.
+pub fn fixed_size(width: u64, value: [u8]) -> Option<u64> {
+    if value.len() != width { return .None }
+    .Some(width)
+}
+
+pub fn fixed_encode(mut out: std.bytes.Bytes, width: u64, value: [u8]) -> bool {
+    if fixed_size(width, value).is_none() { return false }
+    out.push_bytes(value)
+    true
+}
+
+pub fn fixed_decode(mut reader: std.bytes.Reader, width: u64) -> Option<[u8]> {
+    reader.take(width)
+}
+
+pub fn fixed32_size(value: [u8]) -> Option<u64> {
+    fixed_size(32, value)
+}
+
+pub fn fixed32_encode(mut out: std.bytes.Bytes, value: [u8]) -> bool {
+    fixed_encode(mut out, 32, value)
+}
+
+pub fn fixed32_decode(mut reader: std.bytes.Reader) -> Option<[u8]> {
+    fixed_decode(mut reader, 32)
+}
+
+pub fn fixed64_size(value: [u8]) -> Option<u64> {
+    fixed_size(64, value)
+}
+
+pub fn fixed64_encode(mut out: std.bytes.Bytes, value: [u8]) -> bool {
+    fixed_encode(mut out, 64, value)
+}
+
+pub fn fixed64_decode(mut reader: std.bytes.Reader) -> Option<[u8]> {
+    fixed_decode(mut reader, 64)
+}

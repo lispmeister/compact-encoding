@@ -1,0 +1,31 @@
+namespace compact_encoding
+
+/// Blood strings measure UTF-8 bytes, including any embedded NUL.
+pub fn string_size(value: str) -> u64 {
+    uint_size(value.len()) + value.len()
+}
+
+pub fn string_encode(mut out: std.bytes.Bytes, value: str) {
+    uint_encode(mut out, value.len())
+    out.push_str(value)
+}
+
+/// Reject a truncated field. Replace malformed UTF-8 within a complete field
+/// as Node Buffer.toString('utf8') does.
+pub fn string_decode(mut reader: std.bytes.Reader) -> Option<str> {
+    let .Some(data) = arraybuffer_decode(mut reader) else { return .None }
+    .Some(std.text.from_utf8_lossy(data))
+}
+
+pub fn raw_string_size(value: str) -> u64 {
+    value.len()
+}
+
+pub fn raw_string_encode(mut out: std.bytes.Bytes, value: str) {
+    out.push_str(value)
+}
+
+pub fn raw_string_decode(mut reader: std.bytes.Reader) -> Option<str> {
+    let .Some(data) = raw_decode(mut reader) else { return .None }
+    .Some(std.text.from_utf8_lossy(data))
+}

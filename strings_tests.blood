@@ -1,0 +1,62 @@
+namespace compact_encoding
+
+test "string: upstream UTF-8 byte lengths and cursor" {
+    let wire: [u8; 20] = [
+        4, 0xf0, 0x9f, 0x8c, 0xbe,
+        14, 104, 0xc3, 0xb8, 115, 116, 101, 110, 32, 101, 114, 32, 102, 105, 110
+    ]
+    assert string_size("🌾") == 5
+    assert string_size("høsten er fin") == 15
+    let out = std.bytes.Bytes.new()
+    string_encode(mut out, "🌾")
+    assert out.view_of() == wire[..5]
+    string_encode(mut out, "høsten er fin")
+    assert out.view_of() == wire[..]
+    let r = std.bytes.Reader.new(wire)
+    assert string_decode(mut r) == .Some("🌾")
+    assert r.pos() == 5
+    assert string_decode(mut r) == .Some("høsten er fin")
+    assert r.pos() == 20
+    assert string_decode(mut r).is_none()
+}
+
+test "raw string: concatenate writes and decode empty at frame end" {
+    assert raw_string_size("hello") == 5
+    assert raw_string_size(" world") == 6
+    let out = std.bytes.Bytes.new()
+    raw_string_encode(mut out, "hello")
+    assert out.len() == 5
+    raw_string_encode(mut out, " world")
+    assert out.view_of() == std.bytes.of_str("hello world").view_of()
+    out.push_byte(33)
+    let r = std.bytes.Reader.new(out.view_range(0, 11))
+    assert raw_string_decode(mut r) == .Some("hello world")
+    assert r.pos() == 11
+    assert raw_string_decode(mut r) == .Some("")
+    assert r.pos() == 11
+}
+
+test "string: empty, embedded NUL, truncated length and payload" {
+    let bytes: [u8; 8] = [0, 3, 97, 0, 98, 4, 0xf0, 0x9f]
+    let r = std.bytes.Reader.new(bytes)
+    assert string_decode(mut r) == .Some("")
+    assert string_decode(mut r) == .Some("a\0b")
+    assert string_decode(mut r).is_none()
+    assert r.pos() == 6
+    let header: [u8; 2] = [0xfd, 0]
+    let r2 = std.bytes.Reader.new(header)
+    assert string_decode(mut r2).is_none()
+    assert r2.pos() == 1
+}
+
+test "string: replace malformed UTF-8 without borrowing bytes from the next field" {
+    let bytes: [u8; 10] = [2, 0xe2, 0x82, 6, 0x80, 97, 0xc0, 0xaf, 0xf0, 0x9f]
+    let r = std.bytes.Reader.new(bytes)
+    assert string_decode(mut r) == .Some("�")
+    assert r.pos() == 3
+    assert string_decode(mut r) == .Some("�a���")
+    assert r.pos() == 10
+    let raw = std.bytes.Reader.new(bytes[4..])
+    assert raw_string_decode(mut raw) == .Some("�a���")
+    assert raw.pos() == 6
+}
