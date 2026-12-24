@@ -1,0 +1,31 @@
+namespace compact_encoding
+
+// ECMAScript Date restricts the time value to +/-100,000,000 days.
+priv const DATE_LIMIT: i64 = 8_640_000_000_000_000
+
+priv fn date_wire(ms: i64) -> Option<u64> {
+    if ms < -DATE_LIMIT || ms > DATE_LIMIT { return .None }
+    // Preserve the JS Number rounding of the ZigZag result. Before -2^52 ms
+    // this can drop the low sign bit and turn an early date into a future one.
+    .Some(bind.zigzag(ms).to_f64().to_u64())
+}
+
+/// Signed Unix milliseconds in the JavaScript Date range.
+pub fn date_size(ms: i64) -> Option<u64> {
+    date_wire(ms).map { move wire => uint_size(wire) }
+}
+
+/// Append the v2.19.0 Date encoding. Out-of-range dates leave out unchanged.
+pub fn date_encode(mut out: std.bytes.Bytes, ms: i64) -> bool {
+    let .Some(wire) = date_wire(ms) else { return false }
+    uint_encode(mut out, wire)
+    true
+}
+
+/// Return signed Unix milliseconds, rejecting invalid dates and short reads.
+pub fn date_decode(mut reader: std.bytes.Reader) -> Option<i64> {
+    let .Some(wire) = uint_decode(mut reader) else { return .None }
+    let n = wire.to_f64()
+    if n > 2.0 * DATE_LIMIT.to_f64() { return .None }
+    .Some(bind.unzigzag(n.to_u64()))
+}

@@ -1,0 +1,56 @@
+namespace compact_encoding
+
+test "date: signed milliseconds before and after the epoch" {
+    // Use fixed instants for the upstream new Date() round trip.
+    let dates: [i64; 8] = [-2208988800000, -127, -1, 0, 1, 127, 1700000000123, 8640000000000000]
+    let hex: [str; 8] = [
+        "ffff47fca304040000", "fdfd00", "01", "00", "02", "fdfe00",
+        "fff6d0ca9f17030000", "ff0000b88511643d00"
+    ]
+    let bytes = std.bytes.Bytes.new()
+    for i in 0..dates.len() {
+        let start = bytes.len()
+        assert date_encode(mut bytes, dates[i])
+        assert date_size(dates[i]) == .Some(bytes.len() - start)
+        let field = bytes.view_range(start, bytes.len())
+        assert std.enc.hex_str(field) == hex[i]
+        for end in 0..field.len() {
+            let short = std.bytes.Reader.new(field[..end])
+            assert date_decode(mut short).is_none()
+            assert short.pos() == (if end == 0 { 0 } else { 1 })
+        }
+    }
+    let reader = std.bytes.Reader.new(bytes)
+    let offset: u64 = 0
+    for ms in dates {
+        offset += date_size(ms).get()?
+        assert date_decode(mut reader) == .Some(ms)
+        assert reader.pos() == offset
+    }
+    assert reader.is_empty()
+}
+
+test "date: extreme negative dates follow JavaScript Number rounding" {
+    let dates: [i64; 3] = [-4503599627370496, -4503599627370497, -8640000000000000]
+    let decoded: [i64; 3] = [-4503599627370496, 4503599627370496, 8640000000000000]
+    for i in 0..dates.len() {
+        let bytes = std.bytes.Bytes.new()
+        assert date_encode(mut bytes, dates[i])
+        let reader = std.bytes.Reader.new(bytes)
+        assert date_decode(mut reader) == .Some(decoded[i])
+    }
+}
+
+test "date: reject invalid time values" {
+    let out = std.bytes.Bytes.new()
+    let invalid: [i64; 2] = [-8640000000000001, 8640000000000001]
+    for ms in invalid {
+        assert date_size(ms).is_none()
+        assert !date_encode(mut out, ms)
+    }
+    assert out.is_empty()
+    int_encode(mut out, 8640000000000001)
+    let reader = std.bytes.Reader.new(out)
+    assert date_decode(mut reader).is_none()
+    assert reader.is_empty()
+}
