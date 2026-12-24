@@ -1,0 +1,63 @@
+namespace compact_encoding
+
+test "JS property keys: array indices before other strings" {
+    let keys: [str; 9] = ["z", "3", "02", "1", "4294967295", "4294967294", "0", "a", "+2"]
+    let expected: [u64; 9] = [6, 3, 1, 5, 0, 2, 4, 7, 8]
+    assert js_key_order(keys).view_of() == expected[..]
+}
+
+test "json: upstream size, bytes, cursor and EOF" {
+    let source = r#"{"a":1,"b":2}"#
+    let v: Option<std.json.Value> = try std.json.Value.parse(source)
+    let obj = v.unwrap_or(.Null)
+    assert json_size(obj) == 14
+    let out = std.bytes.Bytes.new()
+    json_encode(mut out, obj)
+    assert out.len() == 14
+    assert out.view_of()[0] == 13
+    assert out.view_of()[1..] == std.bytes.of_str(source).view_of()
+    let r = std.bytes.Reader.new(out)
+    assert json_decode(mut r).unwrap_or(.Null).encode() == source
+    assert r.pos() == 14
+    assert json_decode(mut r).is_none()
+}
+
+test "raw json: upstream bytes and bounded frame" {
+    let source = r#"{"a":1,"b":2}"#
+    let v: Option<std.json.Value> = try std.json.Value.parse(source)
+    let obj = v.unwrap_or(.Null)
+    assert raw_json_size(obj) == 13
+    let out = std.bytes.Bytes.new()
+    raw_json_encode(mut out, obj)
+    assert out.view_of() == std.bytes.of_str(source).view_of()
+    out.push_byte(0)
+    let r = std.bytes.Reader.new(out.view_range(0, 13))
+    assert raw_json_decode(mut r).unwrap_or(.Null).encode() == source
+    assert r.pos() == 13
+    assert raw_json_decode(mut r).is_none()
+}
+
+test "json: nested property order, duplicate names, escapes and decimal formatting" {
+    let text = r#"{"z":[-0,1e-6,1.3e20,1e+21,1e-7,1.0,{"b":false,"4":"🌾\u0000","a":null}],"2":0,"1":1,"2":3}"#
+    let expected = r#"{"1":1,"2":3,"z":[0,0.000001,130000000000000000000,1e+21,1e-7,1,{"4":"🌾\u0000","b":false,"a":null}]}"#
+    let raw = std.bytes.of_str(text)
+    let r = std.bytes.Reader.new(raw)
+    let obj = raw_json_decode(mut r).unwrap_or(.Null)
+    assert json_stringify(obj) == expected
+    assert raw_json_size(obj) == expected.len()
+    assert json_size(obj) == expected.len() + 1
+}
+
+test "json: invalid document, extra content and truncated payload" {
+    let bad: [u8; 7] = [1, 123, 2, 48, 48, 2, 49]
+    let r = std.bytes.Reader.new(bad)
+    assert json_decode(mut r).is_none()
+    assert r.pos() == 2
+    assert json_decode(mut r).is_none()
+    assert r.pos() == 5
+    assert json_decode(mut r).is_none()
+    assert r.pos() == 6
+    let raw = std.bytes.Reader.new(bad[1..2])
+    assert raw_json_decode(mut raw).is_none()
+    assert raw.pos() == 1
+}

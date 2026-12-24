@@ -1,0 +1,24 @@
+namespace compact_encoding
+
+// JS enumerates canonical array indices first. Other strings, including
+// "01" and "4294967295", remain in insertion order.
+priv fn js_index(key: str) -> u64 {
+    if key.is_empty() || key.len() > 10 || (key.len() > 1 && key.byte(0) == 48) {
+        return 4294967295
+    }
+    let n: u64 = 0
+    for i in 0..key.len() {
+        let digit = key.byte(i)
+        if digit < 48 || digit > 57 { return 4294967295 }
+        n = n * 10 + (digit - 48).to_u64()
+    }
+    std.num.min(n, 4294967295)
+}
+
+/// Indices into a sequence of unique keys, in Object.keys order.
+pub fn js_key_order(keys: [str]) -> Vec<u64> {
+    let order = Vec.with_capacity<u64>(keys.len())
+    for i in 0..keys.len() { order.push(i) }
+    order.sort_by_key { i => js_index(keys[i]) }
+    move order
+}

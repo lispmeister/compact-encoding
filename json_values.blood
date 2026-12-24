@@ -1,0 +1,102 @@
+namespace compact_encoding
+
+// Use the shortest binary64 digits, but follow ECMAScript's thresholds
+// for shifting the decimal point and spelling positive exponents.
+priv fn json_number(mut out: std.bytes.Bytes, n: f64) {
+    if !std.f64.is_finite(n) { out.push_str("null"); return }
+    if n == 0.0 { out.push_byte(48); return }
+    let text = ""
+    if n < 0.0 { out.push_byte(45) }
+    std.text.push_f64_shortest_compact(mut text, if n < 0.0 { -n } else { n })
+    let parts: Option<std.text.Pair> = try text.split_once("e")
+    let .Some(pair) = parts else { out.push_str(text); return }
+    let exp: Option<i64> = try std.num.parse_i64(pair.after)
+    let e = exp.unwrap_or(0)
+    if e < -6 || e >= 21 {
+        out.push_str(pair.before)
+        out.push_str(if e < 0 { "e" } else { "e+" })
+        out.push_i64(e)
+        return
+    }
+    let digits = pair.before.replace(".", "")
+    if e < 0 {
+        out.push_str("0.")
+        for _ in 0..(-e - 1).to_u64() { out.push_byte(48) }
+        out.push_str(digits)
+    } else {
+        let point = e.to_u64() + 1
+        for i in 0..std.num.max(point, digits.len()) {
+            if i == point { out.push_byte(46) }
+            out.push_byte(if i < digits.len() { digits.byte(i) } else { 48 })
+        }
+    }
+}
+
+priv fn json_write(mut out: std.bytes.Bytes, v: std.json.Value) {
+    match v {
+        .Object { keys, values } => {
+            out.push_byte(123)
+            // Duplicate properties keep their first position and last value.
+            let last = Map.new<str, u64>()
+            for i in 0..keys.len() { last.insert(keys[i].clone(), i) }
+            let order = js_key_order(keys.view_of())
+            for i in order {
+                let .Some(pos) = last.remove(keys[i]) else { continue }
+                if i != order[0] { out.push_byte(44) }
+                std.json.push_str(mut out, keys[i])
+                out.push_byte(58)
+                json_write(mut out, values[pos])
+            }
+            out.push_byte(125)
+        },
+        .List { items } => {
+            out.push_byte(91)
+            for i in 0..items.len() {
+                if i > 0 { out.push_byte(44) }
+                json_write(mut out, items[i])
+            }
+            out.push_byte(93)
+        },
+        .Number { value } => {
+            let n: Option<f64> = try std.num.parse_f64(value.text)
+            if n is .Some(number) { json_number(mut out, number) }
+            else { out.push_str("null") }
+        },
+        .Str { value } => std.json.push_str(mut out, value),
+        .Bool { value } => out.push_str(if value { "true" } else { "false" }),
+        .Null => out.push_str("null")
+    }
+}
+
+/// Compact JSON with JavaScript property enumeration and number formatting.
+pub fn json_stringify(value: std.json.Value) -> str {
+    let out = std.bytes.Bytes.new()
+    json_write(mut out, value)
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn json_size(value: std.json.Value) -> u64 {
+    string_size(json_stringify(value))
+}
+
+pub fn json_encode(mut out: std.bytes.Bytes, value: std.json.Value) {
+    string_encode(mut out, json_stringify(value))
+}
+
+pub fn json_decode(mut reader: std.bytes.Reader) -> Option<std.json.Value> {
+    let .Some(text) = string_decode(mut reader) else { return .None }
+    try std.json.Value.parse(text)
+}
+
+pub fn raw_json_size(value: std.json.Value) -> u64 {
+    json_stringify(value).len()
+}
+
+pub fn raw_json_encode(mut out: std.bytes.Bytes, value: std.json.Value) {
+    json_write(mut out, value)
+}
+
+pub fn raw_json_decode(mut reader: std.bytes.Reader) -> Option<std.json.Value> {
+    let .Some(text) = raw_string_decode(mut reader) else { return .None }
+    try std.json.Value.parse(text)
+}
