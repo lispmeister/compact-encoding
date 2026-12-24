@@ -1,0 +1,29 @@
+namespace compact_encoding
+
+/// compact-encoding-bitfield sizes the payload by declared flag count.
+/// Eight flags require a marker since the top three byte values are reserved.
+pub fn bitfield_encode(mut out: std.bytes.Bytes, width: u64, value: u64) -> bool {
+    if width > 64 || (width < 64 && (value >> width) != 0) { return false }
+    if width < 8 {
+        out.push_byte(value.to_u8())
+    } else if width <= 16 {
+        out.push_byte(0xfd)
+        out.push_u16_le(value.to_u16())
+    } else if width <= 32 {
+        out.push_byte(0xfe)
+        out.push_u32_le(value.to_u32())
+    } else {
+        out.push_byte(0xff)
+        out.push_u64_le(value)
+    }
+    true
+}
+
+/// Accept wider frames for forward compatibility and ignore unknown flags.
+pub fn bitfield_decode(mut reader: std.bytes.Reader, width: u64) -> Option<u64> {
+    if width > 64 { return .None }
+    let .Some(value) = uint_decode(mut reader) else { return .None }
+    if width == 64 { return .Some(value) }
+    let one: u64 = 1
+    .Some(value & ((one << width) - 1))
+}

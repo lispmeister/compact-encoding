@@ -53,3 +53,16 @@ blood lint
 ```
 
 The [Quince interoperability runner](https://github.com/lispmeister/quince/tree/blood-rewrite/interop/compact-encoding/runner) compares both directions against the upstream JavaScript revision.
+
+## Companion codecs
+
+Quince tests these together against its npm lockfile in `interop/utilities`.
+The corresponding license texts are in `LICENSE-*`.
+
+* `addresses.blood` handles compact-encoding-net IP literals and little-endian ports.
+* `bitfield.blood` implements compact-encoding-bitfield framing. Encode requires
+  a value within the declared width. Decode drops flags beyond that width.
+* `keys.blood` implements z32 and the 32-byte hypercore-id-encoding formats.
+  Noncanonical padding and incomplete encodings are rejected.
+* Blood byte slices, `std.bytes.Bytes`, `std.slice` and `std.enc` supply
+  b4a conversion, concatenation, copy and comparison without a JS adapter.

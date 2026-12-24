@@ -1,0 +1,56 @@
+namespace compact_encoding
+
+priv const Z32: str = "ybndrfg8ejkmcpqxot1uwisza345h769"
+
+pub fn z32_encode(bytes: [u8]) -> str {
+    let output = std.bytes.Bytes.new()
+    let acc: u64 = 0
+    let bits: u64 = 0
+    for byte in bytes {
+        acc = ((acc & 31) << 8) | byte.to_u64()
+        bits += 8
+        while bits >= 5 {
+            bits -= 5
+            output.push_byte(Z32.byte((acc >> bits) & 31))
+        }
+    }
+    if bits > 0 { output.push_byte(Z32.byte((acc << (5 - bits)) & 31)) }
+    output.to_str_ascii() ?? ""
+}
+
+/// Reject partial octets and non-zero padding so one key has one spelling.
+pub fn z32_decode(text: str) -> Option<Vec<u8>> {
+    let alphabet: [u8; 128] = [255; 128]
+    for i in 0..32 { alphabet[Z32.byte(i).to_u64()] = i.to_u8() }
+    let bytes: Vec<u8> = []
+    let acc: u64 = 0
+    let bits: u64 = 0
+    for i in 0..text.len() {
+        let c = text.byte(i).to_u64()
+        if c >= 128 || alphabet[c] == 255 { return .None }
+        acc = ((acc & 255) << 5) | alphabet[c].to_u64()
+        bits += 5
+        if bits >= 8 {
+            bits -= 8
+            bytes.push(((acc >> bits) & 255).to_u8())
+        }
+    }
+    if bits >= 5 || ((acc << (8 - bits)) & 255) != 0 { return .None }
+    .Some(move bytes)
+}
+
+pub fn parse_key(text: str) -> Option<[u8; 32]> {
+    let start: u64 = if text.starts_with("pear://") { 7 } else { 0 }
+    let end = if start == 0 { text.len() } else { text.find_from("/", start) ?? text.len() }
+    let id = text[start..end]
+    let data: Option<Vec<u8>> = match id.len() {
+        52 => z32_decode(id),
+        64 => try std.enc.hex_decode_vec(id),
+        _ => .None
+    }
+    let .Some(raw) = data else { return .None }
+    if raw.len() != 32 { return .None }
+    let key: [u8; 32] = [0; 32]
+    let _ = std.slice.copy_bytes(mut key, raw)
+    .Some(key)
+}

@@ -1,0 +1,40 @@
+namespace compact_encoding
+
+test "z32: upstream basic examples and invalid alphabet" {
+    let inputs = ["Example z-base-32", "The quick brown fox jumps over the lazy dog. 👀"]
+    let encoded = ["eihgn5mopt11y6tpcjozg3jpgc3y", "ktwgkedtqiwsg43ycj3g675qrbug66bypj4s4hdurbzzc3m1rb4go3jyptozw6jyctzsqmty6nx3dyy"]
+    for i in 0..inputs.len() {
+        let data = std.bytes.of_str(inputs[i])
+        assert z32_encode(data) == encoded[i]
+        assert z32_decode(encoded[i]) == .Some(move data)
+    }
+    for value in ["!!!", "~~~", "I1I1I1", "y", "yyy", "yyyyyy", "yb", "é"] {
+        assert z32_decode(value).is_none()
+    }
+}
+
+test "hypercore ids: exact canonical z32, hex and pear URLs" {
+    let key: [u8; 32] = [255; 32]
+    let encoded = z32_encode(key)
+    assert parse_key(encoded) == .Some(key)
+    assert parse_key("pear://$encoded/path") == .Some(key)
+    assert parse_key(std.enc.hex_str(key)) == .Some(key)
+    assert parse_key("pear:///") == .None
+    assert parse_key("${encoded[..51]}9") == .None
+}
+
+test "bitfield: all declared widths, cursor and truncated input" {
+    for width in 0..65 {
+        let one: u64 = 1
+        let flags = if width == 64 { std.u64.MAX } else { (one << width) - 1 }
+        let out = std.bytes.Bytes.new()
+        assert bitfield_encode(mut out, width, flags)
+        let r = std.bytes.Reader.new(out.view_of())
+        assert bitfield_decode(mut r, width) == .Some(flags)
+        assert r.is_empty()
+        let short = std.bytes.Reader.new(out.view_of()[..out.len() - 1])
+        assert bitfield_decode(mut short, width).is_none()
+        assert !bitfield_encode(mut out, 65, 1)
+        if width < 64 { assert !bitfield_encode(mut out, width, flags + 1) }
+    }
+}
