@@ -1,26 +1,15 @@
 namespace compact_encoding
 
-// Offset negatives before negation so MIN never overflows.
-priv fn int_to_zigzag(n: i64) -> u64 {
-    if n < 0 { return (-(n + 1)).to_u64() * 2 + 1 }
-    n.to_u64() * 2
-}
-
-priv fn int_from_zigzag(n: u64) -> i64 {
-    let half = (n / 2).to_i64()
-    if n % 2 == 0 { half } else { -half - 1 }
-}
-
 pub fn int_size(value: i64) -> u64 {
-    uint_size(int_to_zigzag(value))
+    uint_size(bind.zigzag(value))
 }
 
 pub fn int_encode(mut out: std.bytes.Bytes, value: i64) {
-    uint_encode(mut out, int_to_zigzag(value))
+    uint_encode(mut out, bind.zigzag(value))
 }
 
 pub fn int_decode(mut reader: std.bytes.Reader) -> Option<i64> {
-    uint_decode(mut reader).map { move n => int_from_zigzag(n) }
+    uint_decode(mut reader).map { move n => bind.unzigzag(n) }
 }
 
 /// Fixed widths are specified in bytes, from 1 through 8. Reject overflow
@@ -50,13 +39,13 @@ pub fn fixed_uint_decode(mut reader: std.bytes.Reader, width: u64) -> Option<u64
 }
 
 pub fn fixed_int_size(width: u64, value: i64) -> Option<u64> {
-    fixed_uint_size(width, int_to_zigzag(value))
+    fixed_uint_size(width, bind.zigzag(value))
 }
 
 pub fn fixed_int_encode(mut out: std.bytes.Bytes, width: u64, value: i64) -> bool {
-    fixed_uint_encode(mut out, width, int_to_zigzag(value))
+    fixed_uint_encode(mut out, width, bind.zigzag(value))
 }
 
 pub fn fixed_int_decode(mut reader: std.bytes.Reader, width: u64) -> Option<i64> {
-    fixed_uint_decode(mut reader, width).map { move n => int_from_zigzag(n) }
+    fixed_uint_decode(mut reader, width).map { move n => bind.unzigzag(n) }
 }

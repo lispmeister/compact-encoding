@@ -1,0 +1,33 @@
+namespace compact_encoding
+
+// A length-delimited child cannot consume bytes from the next field.
+priv fn decode_entry(mut reader: std.bytes.Reader) -> Option<(i64, str)> {
+    let candidate = reader
+    let .Some(payload) = arraybuffer_decode(mut candidate) else { return .None }
+    let child = std.bytes.Reader.new(payload)
+    let .Some(id) = int_decode(mut child) else { return .None }
+    let .Some(label) = string_decode(mut child) else { return .None }
+    if !child.is_empty() { return .None }
+    let consumed = candidate.pos() - reader.pos()
+    if reader.skip(consumed).is_none() { return .None }
+    .Some((id, move label))
+}
+
+test "composition: consume a bounded child only after all fields succeed" {
+    let size = int_size(-1) + string_size("ok")
+    let bytes = std.bytes.Bytes.new()
+    uint_encode(mut bytes, size)
+    int_encode(mut bytes, -1)
+    string_encode(mut bytes, "ok")
+    uint_encode(mut bytes, 42)
+    let reader = std.bytes.Reader.new(bytes)
+    let (id, label) = decode_entry(mut reader).get()?
+    assert id == -1 && label == "ok"
+    assert reader.pos() == 1 + size
+    assert uint_decode(mut reader) == .Some(42)
+    // The string claims two bytes but the second lies outside the child.
+    let bad: [u8; 5] = [3, 1, 2, 111, 107]
+    let retry = std.bytes.Reader.new(bad)
+    assert decode_entry(mut retry).is_none()
+    assert retry.pos() == 0
+}
