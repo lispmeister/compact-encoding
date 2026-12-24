@@ -1,0 +1,75 @@
+namespace compact_encoding
+
+test "int: upstream sequence and cursor" {
+    let bytes = std.bytes.Bytes.new()
+    assert int_size(42) == 1
+    assert int_size(-4200) == 3
+    int_encode(mut bytes, 42)
+    assert bytes.len() == 1
+    int_encode(mut bytes, -4200)
+    let expected: [u8; 4] = [84, 0xfd, 207, 32]
+    assert bytes.view_of() == expected[..]
+    let r = std.bytes.Reader.new(bytes)
+    assert int_decode(mut r) == .Some(42)
+    assert r.pos() == 1
+    assert int_decode(mut r) == .Some(-4200)
+    assert r.pos() == 4
+    assert int_decode(mut r).is_none()
+}
+
+test "int: ZigZag boundaries and truncation" {
+    let values: [i64; 12] = [
+        std.i64.MIN, -32769, -32768, -127, -126, -1,
+        0, 1, 126, 127, 32768, std.i64.MAX
+    ]
+    let widths: [u64; 12] = [9, 5, 3, 3, 1, 1, 1, 1, 1, 3, 5, 9]
+    for i in 0..values.len() {
+        let bytes = std.bytes.Bytes.new()
+        int_encode(mut bytes, values[i])
+        assert bytes.len() == widths[i]
+        let r = std.bytes.Reader.new(bytes)
+        assert int_decode(mut r) == .Some(values[i])
+        for end in 0..bytes.len() {
+            let short = std.bytes.Reader.new(bytes.view_range(0, end))
+            assert int_decode(mut short).is_none()
+        }
+    }
+}
+
+test "fixed integers: every little-endian width, signed limits and invalid widths" {
+    let expected: [u8; 8] = [1, 2, 3, 4, 5, 6, 7, 8]
+    let sample: u64 = 0x0807060504030201
+    for width in 1..=8 {
+        let bytes = std.bytes.Bytes.new()
+        let max = std.u64.MAX >> (64 - width * 8)
+        let high = (max / 2).to_i64()
+        let low = -high - 1
+        let n = sample & max
+        assert fixed_uint_encode(mut bytes, width, n)
+        assert bytes.view_of() == expected[..width]
+        assert fixed_int_encode(mut bytes, width, high)
+        assert fixed_int_encode(mut bytes, width, low)
+        assert fixed_uint_encode(mut bytes, width, max)
+        if width < 8 {
+            assert !fixed_uint_encode(mut bytes, width, max + 1)
+            assert !fixed_int_encode(mut bytes, width, high + 1)
+            assert !fixed_int_encode(mut bytes, width, low - 1)
+        }
+        assert bytes.len() == 4 * width
+        let r = std.bytes.Reader.new(bytes)
+        assert fixed_uint_decode(mut r, width) == .Some(n)
+        assert fixed_int_decode(mut r, width) == .Some(high)
+        assert fixed_int_decode(mut r, width) == .Some(low)
+        assert fixed_uint_decode(mut r, width) == .Some(max)
+        assert r.is_empty()
+        let short = std.bytes.Reader.new(expected[..width - 1])
+        assert fixed_int_decode(mut short, width).is_none()
+        assert short.pos() == 0
+    }
+    let r = std.bytes.Reader.new(expected)
+    assert fixed_uint_decode(mut r, 0).is_none()
+    assert fixed_int_decode(mut r, 9).is_none()
+    assert r.pos() == 0
+    assert fixed_uint_size(0, 0).is_none()
+    assert fixed_int_size(std.u64.MAX, 1).is_none()
+}
