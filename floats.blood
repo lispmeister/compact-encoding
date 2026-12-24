@@ -1,0 +1,21 @@
+namespace compact_encoding
+
+pub fn float32_size() -> u64 { 4 }
+
+pub fn float32_encode(mut out: std.bytes.Bytes, value: f32) {
+    out.push_u32_le(std.f32.to_bits(value))
+}
+
+pub fn float32_decode(mut reader: std.bytes.Reader) -> Option<f32> {
+    reader.u32_le().map { move bits => std.f32.from_bits(bits) }
+}
+
+pub fn float64_size() -> u64 { 8 }
+
+pub fn float64_encode(mut out: std.bytes.Bytes, value: f64) {
+    out.push_u64_le(std.f64.to_bits(value))
+}
+
+pub fn float64_decode(mut reader: std.bytes.Reader) -> Option<f64> {
+    reader.u64_le().map { move bits => std.f64.from_bits(bits) }
+}
