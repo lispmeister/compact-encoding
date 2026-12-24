@@ -1,0 +1,129 @@
+namespace compact_encoding
+
+test "biguint64 upstream bytes and cursor" {
+    let n: u64 = 0x0102030405060708
+    let expected: [u8; 8] = [8, 7, 6, 5, 4, 3, 2, 1]
+    let out = std.bytes.Bytes.new()
+    assert biguint64_size(n) == 8
+    biguint64_encode(mut out, n)
+    assert out.view_of() == expected[..]
+    let reader = std.bytes.Reader.new(expected)
+    assert biguint64_decode(mut reader) == .Some(n)
+    assert reader.pos() == out.len()
+    assert biguint64_decode(mut reader).is_none()
+}
+
+test "bigint64 upstream bytes and cursor" {
+    let n: i64 = -0x0102030405060708
+    let expected: [u8; 8] = [15, 14, 12, 10, 8, 6, 4, 2]
+    let out = std.bytes.Bytes.new()
+    assert bigint64_size(n) == 8
+    bigint64_encode(mut out, n)
+    assert out.view_of() == expected[..]
+    let reader = std.bytes.Reader.new(expected)
+    assert bigint64_decode(mut reader) == .Some(n)
+    assert reader.pos() == out.len()
+    assert bigint64_decode(mut reader).is_none()
+}
+
+test "biguint upstream bytes and cursor" {
+    let n = std.bigint.BigInt.parse_radix("0102030405060708090a0b0c", 16)?
+    let expected: [u8; 17] = [2, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0, 0, 0, 0]
+    let out = std.bytes.Bytes.new()
+    assert biguint_size(n) == 17
+    biguint_encode(mut out, n)
+    assert out.view_of() == expected[..]
+    let reader = std.bytes.Reader.new(expected)
+    assert biguint_decode(mut reader).get()? == n
+    assert reader.pos() == out.len()
+    assert biguint_decode(mut reader).is_none()
+}
+
+test "bigint upstream bytes and cursor" {
+    let n = std.bigint.BigInt.parse_radix("-0102030405060708090a0b0c", 16)?
+    let expected: [u8; 17] = [2, 23, 22, 20, 18, 16, 14, 12, 10, 8, 6, 4, 2, 0, 0, 0, 0]
+    let out = std.bytes.Bytes.new()
+    assert bigint_size(n) == 17
+    bigint_encode(mut out, n)
+    assert out.view_of() == expected[..]
+    let reader = std.bytes.Reader.new(expected)
+    assert bigint_decode(mut reader).get()? == n
+    assert reader.pos() == out.len()
+    assert bigint_decode(mut reader).is_none()
+}
+
+test "64 bit extremes and incomplete inputs" {
+    let out = std.bytes.Bytes.new()
+    biguint64_encode(mut out, std.u64.MAX)
+    bigint64_encode(mut out, std.i64.MIN)
+    bigint64_encode(mut out, std.i64.MAX)
+    let reader = std.bytes.Reader.new(out)
+    assert biguint64_decode(mut reader) == .Some(std.u64.MAX)
+    assert bigint64_decode(mut reader) == .Some(std.i64.MIN)
+    assert bigint64_decode(mut reader) == .Some(std.i64.MAX)
+    assert reader.pos() == 24
+    for end in 0..8 {
+        let short = std.bytes.Reader.new(out.view_range(0, end))
+        assert biguint64_decode(mut short).is_none()
+        assert bigint64_decode(mut short).is_none()
+        assert short.pos() == 0
+    }
+}
+
+test "big integer zero and signed crossings at one and two limbs" {
+    let zero = std.bigint.BigInt.zero()
+    let one = std.bigint.BigInt.one()
+    let edge = one.shl(63)
+    let out = std.bytes.Bytes.new()
+    biguint_encode(mut out, zero)
+    bigint_encode(mut out, zero)
+    assert out.len() == 2 && out.byte(0) == 0 && out.byte(1) == 0
+    assert bigint_size(edge.neg()) == 9
+    assert bigint_size(edge) == 17
+    bigint_encode(mut out, edge.neg())
+    bigint_encode(mut out, edge)
+    let reader = std.bytes.Reader.new(out)
+    assert biguint_decode(mut reader).get()?.is_zero()
+    assert bigint_decode(mut reader).get()?.is_zero()
+    assert bigint_decode(mut reader).get()? == edge.neg()
+    assert bigint_decode(mut reader).get()? == edge
+    assert reader.is_empty()
+}
+
+test "biguint count uses compact uint and preserves internal zero limbs" {
+    let n = std.bigint.BigInt.one().shl(252 * 64)
+    let out = std.bytes.Bytes.new()
+    biguint_encode(mut out, n)
+    assert biguint_size(n) == 3 + 253 * 8
+    assert out.len() == biguint_size(n)
+    assert out.byte(0) == 0xfd && out.byte(1) == 0xfd && out.byte(2) == 0
+    assert out.byte(3 + 252 * 8) == 1
+    let reader = std.bytes.Reader.new(out)
+    assert biguint_decode(mut reader).get()? == n
+    assert reader.is_empty()
+}
+
+test "biguint consumes redundant zero limbs and leaves later data" {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(2)
+    out.push_u64_le(42)
+    out.push_u64_le(0)
+    out.push_byte(7)
+    let reader = std.bytes.Reader.new(out)
+    let n = biguint_decode(mut reader).get()?
+    assert n == std.bigint.BigInt.from_u64(42)
+    assert biguint_size(n) == 9
+    assert reader.u8() == .Some(7)
+}
+
+test "short or oversized limb counts leave the payload untouched" {
+    let bytes: [u8; 9] = [2, 1, 2, 3, 4, 5, 6, 7, 8]
+    let short = std.bytes.Reader.new(bytes)
+    assert biguint_decode(mut short).is_none()
+    assert short.pos() == 1
+    let out = std.bytes.Bytes.new()
+    uint_encode(mut out, std.u64.MAX)
+    let excessive = std.bytes.Reader.new(out)
+    assert bigint_decode(mut excessive).is_none()
+    assert excessive.pos() == 9
+}

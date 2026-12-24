@@ -1,0 +1,96 @@
+namespace compact_encoding
+
+pub fn biguint64_size(value: u64) -> u64 { 8 }
+
+pub fn biguint64_encode(mut out: std.bytes.Bytes, value: u64) {
+    out.push_u64_le(value)
+}
+
+pub fn biguint64_decode(mut reader: std.bytes.Reader) -> Option<u64> {
+    reader.u64_le()
+}
+
+pub fn bigint64_size(value: i64) -> u64 { 8 }
+
+pub fn bigint64_encode(mut out: std.bytes.Bytes, value: i64) {
+    out.push_u64_le(bind.zigzag(value))
+}
+
+pub fn bigint64_decode(mut reader: std.bytes.Reader) -> Option<i64> {
+    reader.u64_le().map { move word => bind.unzigzag(word) }
+}
+
+/// The prefix counts complete 64-bit limbs. Zero has no payload.
+pub fn biguint_size(value: std.bigint.BigInt) -> u64
+    requires !value.is_neg() && value.bit_len() <= std.bigint.MAX_LIMBS * 64
+{
+    let count = (value.bit_len() + 63) / 64
+    uint_size(count) + 8 * count
+}
+
+pub fn biguint_encode(mut out: std.bytes.Bytes, value: std.bigint.BigInt)
+    requires !value.is_neg() && value.bit_len() <= std.bigint.MAX_LIMBS * 64
+{
+    let count = (value.bit_len() + 63) / 64
+    uint_encode(mut out, count)
+    if count > 0 { write_limbs(mut out, value, count) }
+}
+
+// BigInt hides its limbs. Split in halves to avoid copying the full remaining
+// magnitude for each word. Always emit the full low half, including zero limbs.
+priv fn write_limbs(mut out: std.bytes.Bytes, value: std.bigint.BigInt, count: u64) {
+    if count == 1 {
+        out.push_u64_le(value.to_u64_wrapping())
+        return
+    }
+    let half = count / 2
+    let bits = half * 64
+    let high = value.shr(bits)
+    let low = value.sub(high.shl(bits))
+    write_limbs(mut out, low, half)
+    write_limbs(mut out, high, count - half)
+}
+
+/// A truncated payload or count above MAX_LIMBS consumes only the prefix.
+pub fn biguint_decode(mut reader: std.bytes.Reader) -> Option<std.bigint.BigInt> {
+    let .Some(count) = uint_decode(mut reader) else { return .None }
+    // Guard before multiplying, allocating or consuming any payload.
+    if count > reader.remaining() / 8 || count > std.bigint.MAX_LIMBS { return .None }
+    if count == 0 { return .Some(std.bigint.BigInt.zero()) }
+    let .Some(bytes) = reader.take(8 * count) else { return .None }
+    .Some(read_limbs(bytes))
+}
+
+priv fn read_limbs(bytes: [u8]) -> std.bigint.BigInt {
+    if bytes.len() == 8 {
+        return std.bigint.BigInt.from_u64(std.bytes.load_u64_le(bytes, 0))
+    }
+    let split = (bytes.len() / 16) * 8
+    let low = read_limbs(bytes[..split])
+    let high = read_limbs(bytes[split..])
+    high.shl(8 * split).add(low)
+}
+
+// ZigZag maps negative n to -2n - 1, the bitwise complement of 2n.
+priv fn big_zigzag(value: std.bigint.BigInt) -> std.bigint.BigInt {
+    let twice = value.add(value)
+    if value.is_neg() { return twice.bit_not() }
+    twice
+}
+
+/// The unsigned ZigZag result must fit within std.bigint.MAX_LIMBS limbs.
+pub fn bigint_size(value: std.bigint.BigInt) -> u64 {
+    biguint_size(big_zigzag(value))
+}
+
+/// Uses the same limb limit as bigint_size.
+pub fn bigint_encode(mut out: std.bytes.Bytes, value: std.bigint.BigInt) {
+    biguint_encode(mut out, big_zigzag(value))
+}
+
+pub fn bigint_decode(mut reader: std.bytes.Reader) -> Option<std.bigint.BigInt> {
+    let .Some(word) = biguint_decode(mut reader) else { return .None }
+    let half = word.shr(1)
+    if (word.to_u64_wrapping() & 1) != 0 { return .Some(half.bit_not()) }
+    .Some(move half)
+}
